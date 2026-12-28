@@ -166,6 +166,7 @@ describe('verifyEndpointReadiness (loopback HTTPS)', () => {
       targetUrl: `https://127.0.0.1:${port}/readyz`,
       expectedServiceId: 'reference-api',
       expectedRevision: COMMIT,
+      allowLoopbackHttp: true,
       // No caPem => system trust rejects self-signed cert
     });
     expect(untrusted.classification).toBe('tls_invalid');
@@ -175,8 +176,33 @@ describe('verifyEndpointReadiness (loopback HTTPS)', () => {
       targetUrl: 'https://127.0.0.1:1/readyz',
       expectedServiceId: 'reference-api',
       expectedRevision: COMMIT,
+      allowLoopbackHttp: true,
       timeoutMs: 300,
     });
     expect(closed.classification).toBe('unknown');
+  });
+
+  it('blocks SSRF targets, non-HTTPS schemes, and embedded credentials when loopback override is off', async () => {
+    const blockedUrls = [
+      'http://169.254.169.254/latest/meta-data/',
+      'https://169.254.169.254/readyz',
+      'https://127.0.0.1/readyz',
+      'https://10.0.0.1/readyz',
+      'https://192.168.1.10/readyz',
+      'https://[::1]/readyz',
+      'https://[::ffff:127.0.0.1]/readyz',
+      'https://user:pass@example.com/readyz',
+      'http://example.com/readyz',
+    ];
+    for (const targetUrl of blockedUrls) {
+      const res = await verifyEndpointReadiness({
+        targetUrl,
+        expectedServiceId: 'reference-api',
+        expectedRevision: COMMIT,
+        timeoutMs: 200,
+      });
+      expect(res.classification).not.toBe('verified_ready');
+      expect(res.tlsVerified).toBe(false);
+    }
   });
 });

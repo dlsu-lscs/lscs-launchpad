@@ -49,6 +49,10 @@ describe('Better Auth configuration, eligibility guard, and open-redirect defens
       IDENTITY_PROVIDER: 'core-v3',
       CORE_API_URL: 'https://v3.example.dlsu-lscs.org',
       CORE_API_KEY: 'lscs_prod_placeholder_key',
+      EXECUTOR_MODE: 'dokploy',
+      DOKPLOY_API_URL: 'https://dash.example.dlsu-lscs.org',
+      DOKPLOY_API_KEY: 'dk-synthetic-placeholder',
+      DOKPLOY_SERVICE_APP_MAP: '{"reference-api":"app-123"}',
     };
 
     expect(() => loadConfig(baseProd)).toThrow(/BETTER_AUTH_SECRET/);

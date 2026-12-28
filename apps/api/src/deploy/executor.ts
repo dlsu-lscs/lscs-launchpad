@@ -88,16 +88,39 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
   private readonly timeoutMs: number;
 
   constructor(options: { baseUrl: string; apiKey: string; timeoutMs?: number }) {
+    const parsed = new URL(options.baseUrl);
+    const isLoopback = ['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname);
+    if (parsed.protocol !== 'https:' && !(isLoopback && parsed.protocol === 'http:')) {
+      throw new TypeError('Dokploy API URL must use HTTPS outside local loopback tests.');
+    }
+    if (!options.apiKey.trim()) {
+      throw new TypeError('Dokploy API key is required.');
+    }
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.apiKey = options.apiKey;
     this.timeoutMs = options.timeoutMs ?? 5000;
   }
 
+  private buildEndpoint(apiPath: string): URL {
+    const url = new URL(this.baseUrl);
+    const prefix = url.pathname.replace(/\/+$/, '');
+    url.pathname = `${prefix}${apiPath}`;
+    return url;
+  }
+
   async dispatch(request: DispatchRequest): Promise<DispatchResult> {
+    if (!request.applicationId.trim()) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_TARGET_UNMAPPED',
+        errorSummary: 'Missing trusted Dokploy applicationId mapping for service.',
+      };
+    }
     const marker = `launchpad:${request.correlationId}`;
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}/api/application.deploy`, {
+      res = await fetch(this.buildEndpoint('/api/application.deploy'), {
         method: 'POST',
         headers: {
           'x-api-key': this.apiKey,
@@ -109,6 +132,7 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
           title: marker,
           description: `${marker} service=${request.serviceId} env=${request.environment} sha=${request.commitSha}${request.artifactDigest ? ` digest=${request.artifactDigest}` : ''}`,
         }),
+        redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch {
@@ -155,7 +179,7 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
 
   async lookupByCorrelation(applicationId: string, correlationId: string): Promise<CorrelationLookupResult> {
     const marker = `launchpad:${correlationId}`;
-    const url = new URL(`${this.baseUrl}/api/deployment.all`);
+    const url = this.buildEndpoint('/api/deployment.all');
     url.searchParams.set('applicationId', applicationId);
 
     const res = await fetch(url, {
@@ -164,6 +188,7 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
         'x-api-key': this.apiKey,
         Accept: 'application/json',
       },
+      redirect: 'error',
       signal: AbortSignal.timeout(this.timeoutMs),
     });
 

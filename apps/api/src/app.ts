@@ -27,7 +27,9 @@ import {
   assertCanApproveIntent,
   assertCanCreateIntent,
   assertCanDispatchOrReconcile,
+  assertCanReadTeamResource,
   assertLaunchpadAccess,
+  canReadTeamResource,
 } from './auth/authorize.ts';
 import {
   formatSessionClearCookie,
@@ -63,6 +65,7 @@ export type AppDependencies = {
     expectedServiceId: string;
     expectedRevision: string;
     expectedDigest?: string | null;
+    allowLoopbackHttp?: boolean;
   }) => Promise<ReadinessProbeResult>;
   checkDbReady: () => Promise<boolean>;
 };
@@ -90,7 +93,26 @@ export function createApp(deps: AppDependencies) {
         expectedServiceId: opts.expectedServiceId,
         expectedRevision: opts.expectedRevision,
         expectedDigest: opts.expectedDigest ?? null,
+        allowLoopbackHttp: opts.allowLoopbackHttp ?? false,
       }));
+
+  const isReadinessOverrideAllowed = () =>
+    deps.config.nodeEnv !== 'production' && executor.mode === 'fixture';
+
+  const resolveExecutorApplicationId = (serviceId: string): string => {
+    if (executor.mode === 'dokploy') {
+      const mapped = deps.config.dokployAppMap[serviceId];
+      if (!mapped) {
+        throw new AppError(
+          503,
+          'EXECUTOR_TARGET_UNMAPPED',
+          `Service "${serviceId}" has no trusted Dokploy applicationId mapping in DOKPLOY_SERVICE_APP_MAP.`
+        );
+      }
+      return mapped;
+    }
+    return serviceId;
+  };
 
   const isSecureCookieRequest = (req: Request): boolean =>
     deps.config.nodeEnv === 'production' ||
@@ -196,7 +218,11 @@ export function createApp(deps: AppDependencies) {
           engine: deps.auth ? 'better-auth' : 'test-seam',
           googleOAuthConfigured: Boolean(deps.config.googleClientId && deps.config.googleClientSecret),
         },
-        executor: { mode: executor.mode },
+        executor: {
+          mode: executor.mode,
+          mappedServicesCount: Object.keys(deps.config.dokployAppMap).length,
+          requireArtifactDigest: deps.config.requireArtifactDigest,
+        },
       },
     });
   });
@@ -273,6 +299,11 @@ export function createApp(deps: AppDependencies) {
     try {
       const googleOAuthConfigured = Boolean(deps.config.googleClientId && deps.config.googleClientSecret);
       const authEngine = deps.auth ? 'better-auth' : 'test-seam';
+      const runtimeCaps = {
+        executorMode: executor.mode,
+        requireArtifactDigest: deps.config.requireArtifactDigest,
+        readinessOverrideAllowed: isReadinessOverrideAllowed(),
+      };
       const email = await resolveEmailFromRequest(req);
       if (!email) {
         res.status(200).json({
@@ -280,6 +311,7 @@ export function createApp(deps: AppDependencies) {
           mode: deps.identity.mode,
           authEngine,
           googleOAuthConfigured,
+          ...runtimeCaps,
           principal: null,
         });
         return;
@@ -300,6 +332,7 @@ export function createApp(deps: AppDependencies) {
           mode: deps.identity.mode,
           authEngine,
           googleOAuthConfigured,
+          ...runtimeCaps,
           principal: null,
         });
         return;
@@ -309,6 +342,7 @@ export function createApp(deps: AppDependencies) {
         mode: deps.identity.mode,
         authEngine,
         googleOAuthConfigured,
+        ...runtimeCaps,
         principal,
       });
     } catch (err) {
@@ -374,8 +408,10 @@ export function createApp(deps: AppDependencies) {
 
   app.get('/api/v1/services', requireActor(), async (_req: Request, res: Response, next: NextFunction) => {
     try {
-      assertLaunchpadAccess(getActor(res));
-      const services = await deps.repository.listServices();
+      const actor = getActor(res);
+      assertLaunchpadAccess(actor);
+      const allServices = await deps.repository.listServices();
+      const services = allServices.filter((s) => canReadTeamResource(actor, s.ownerTeam));
       res.status(200).json({ services });
     } catch (err) {
       next(err);
@@ -384,10 +420,14 @@ export function createApp(deps: AppDependencies) {
 
   app.get('/api/v1/services/:id', requireActor(), async (req: Request, res: Response, next: NextFunction) => {
     try {
-      assertLaunchpadAccess(getActor(res));
+      const actor = getActor(res);
+      assertLaunchpadAccess(actor);
       const service = await deps.repository.getServiceById(String(req.params.id));
       if (!service) throw new AppError(404, 'NOT_FOUND', 'Service not found.');
-      res.status(200).json({ service });
+      assertCanReadTeamResource(actor, service.ownerTeam);
+      const targetMapped =
+        executor.mode === 'fixture' || Boolean(deps.config.dokployAppMap[service.id]);
+      res.status(200).json({ service, targetMapped });
     } catch (err) {
       next(err);
     }
@@ -395,8 +435,16 @@ export function createApp(deps: AppDependencies) {
 
   app.get('/api/v1/intents', requireActor(), async (_req: Request, res: Response, next: NextFunction) => {
     try {
-      assertLaunchpadAccess(getActor(res));
-      const intents = await deps.repository.listIntents();
+      const actor = getActor(res);
+      assertLaunchpadAccess(actor);
+      const [allIntents, allServices] = await Promise.all([
+        deps.repository.listIntents(),
+        deps.repository.listServices(),
+      ]);
+      const allowedServiceIds = new Set(
+        allServices.filter((s) => canReadTeamResource(actor, s.ownerTeam)).map((s) => s.id)
+      );
+      const intents = allIntents.filter((i) => allowedServiceIds.has(i.serviceId));
       res.status(200).json({ intents });
     } catch (err) {
       next(err);
@@ -405,10 +453,16 @@ export function createApp(deps: AppDependencies) {
 
   app.get('/api/v1/intents/:id', requireActor(), async (req: Request, res: Response, next: NextFunction) => {
     try {
-      assertLaunchpadAccess(getActor(res));
+      const actor = getActor(res);
+      assertLaunchpadAccess(actor);
       const bundle = await deps.repository.getIntentDetail(String(req.params.id));
       if (!bundle) throw new AppError(404, 'NOT_FOUND', 'Deployment intent not found.');
-      res.status(200).json(bundle);
+      const service = await deps.repository.getServiceById(bundle.intent.serviceId);
+      if (!service) throw new AppError(404, 'NOT_FOUND', 'Service for intent not found.');
+      assertCanReadTeamResource(actor, service.ownerTeam);
+      const targetMapped =
+        executor.mode === 'fixture' || Boolean(deps.config.dokployAppMap[service.id]);
+      res.status(200).json({ ...bundle, service, targetMapped });
     } catch (err) {
       next(err);
     }
@@ -444,6 +498,13 @@ export function createApp(deps: AppDependencies) {
       assertCanCreateIntent(actor, service);
 
       const artifactDigest = parsed.data.artifactDigest ?? null;
+      if (deps.config.requireArtifactDigest && !artifactDigest) {
+        throw new AppError(
+          422,
+          'ARTIFACT_DIGEST_REQUIRED',
+          'An immutable OCI artifact digest (sha256:...) is required in this deployment mode.'
+        );
+      }
       const intentSha256 = computeIntentSha256({
         serviceId: parsed.data.serviceId,
         environment: parsed.data.environment,
@@ -556,6 +617,33 @@ export function createApp(deps: AppDependencies) {
 
         assertCanDispatchOrReconcile(actor, service);
 
+        // Verify persisted intent integrity before any executor call (defense in depth).
+        const recomputedSha = computeIntentSha256({
+          serviceId: intent.serviceId,
+          environment: intent.environment,
+          repo: intent.repo,
+          commitSha: intent.commitSha,
+          artifactDigest: intent.artifactDigest,
+          configSchemaVersion: intent.configSchemaVersion,
+        });
+        if (recomputedSha !== intent.intentSha256) {
+          throw new AppError(
+            409,
+            'INTENT_HASH_MISMATCH',
+            'Persisted intent fields no longer match the approved intent SHA-256 hash.'
+          );
+        }
+
+        if (deps.config.requireArtifactDigest && !intent.artifactDigest) {
+          throw new AppError(
+            422,
+            'ARTIFACT_DIGEST_REQUIRED',
+            'Dispatch blocked: immutable OCI artifact digest (sha256:...) is required.'
+          );
+        }
+
+        const applicationId = resolveExecutorApplicationId(service.id);
+
         const correlationId = randomUUID();
         await deps.repository.beginDispatch(intent.id, correlationId, actor, getRequestId(res));
 
@@ -563,7 +651,7 @@ export function createApp(deps: AppDependencies) {
           correlationId,
           serviceId: service.id,
           environment: service.environment,
-          applicationId: service.id,
+          applicationId,
           commitSha: intent.commitSha,
           artifactDigest: intent.artifactDigest,
           ...(executor.mode === 'fixture' && deps.config.nodeEnv !== 'production' && parsed.data.simulateOutcome
@@ -585,6 +673,65 @@ export function createApp(deps: AppDependencies) {
 
         const httpStatus = result.outcome === 'dispatched' ? 202 : result.outcome === 'unknown_reconcile' ? 504 : 502;
         res.status(httpStatus).json({ intent: updated, execution });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/v1/intents/:id/reconcile/lookup',
+    requireActor({ fresh: true }),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const actor = getActor(res);
+        const bundle = await deps.repository.getIntentDetail(String(req.params.id));
+        if (!bundle) throw new AppError(404, 'NOT_FOUND', 'Deployment intent not found.');
+        const service = await deps.repository.getServiceById(bundle.intent.serviceId);
+        if (!service) throw new AppError(404, 'NOT_FOUND', 'Service not found.');
+
+        assertCanDispatchOrReconcile(actor, service);
+
+        const latestExec = bundle.executions[0];
+        if (!latestExec) {
+          throw new AppError(
+            409,
+            'INVALID_STATE_TRANSITION',
+            'No execution attempt exists to query for this deployment intent.'
+          );
+        }
+
+        const applicationId = resolveExecutorApplicationId(service.id);
+        let lookup;
+        try {
+          lookup = await executor.lookupByCorrelation(applicationId, latestExec.correlationId);
+        } catch {
+          throw new AppError(
+            503,
+            'EXECUTOR_UNAVAILABLE',
+            `Could not query ${executor.mode} deployment history for correlation reconciliation.`
+          );
+        }
+
+        await deps.repository.appendAuditEvent({
+          intentId: bundle.intent.id,
+          eventType: 'intent.reconciliation_queried',
+          actor,
+          requestId: getRequestId(res),
+          metadata: {
+            correlationId: latestExec.correlationId,
+            executorMode: executor.mode,
+            found: lookup.found,
+            externalDeploymentId: lookup.externalDeploymentId,
+            status: lookup.status,
+          },
+        });
+
+        res.status(200).json({
+          correlationId: latestExec.correlationId,
+          executorMode: executor.mode,
+          ...lookup,
+        });
       } catch (err) {
         next(err);
       }
@@ -643,14 +790,26 @@ export function createApp(deps: AppDependencies) {
 
         assertCanDispatchOrReconcile(actor, service);
 
-        const targetUrl =
-          parsed.data.targetUrl ?? `https://${service.fqdnPolicy}${service.readinessPath}`;
+        const defaultTargetUrl = `https://${service.fqdnPolicy}${service.readinessPath}`;
+        const allowOverride = isReadinessOverrideAllowed();
+        let targetUrl = defaultTargetUrl;
+        if (parsed.data.targetUrl) {
+          if (parsed.data.targetUrl !== defaultTargetUrl && !allowOverride) {
+            throw new AppError(
+              403,
+              'READINESS_TARGET_DENIED',
+              'Custom readiness target URL overrides are forbidden outside nonproduction fixture mode.'
+            );
+          }
+          targetUrl = parsed.data.targetUrl;
+        }
 
         const probe = await readinessProbe({
           targetUrl,
           expectedServiceId: service.id,
           expectedRevision: intent.commitSha,
           expectedDigest: intent.artifactDigest,
+          allowLoopbackHttp: allowOverride,
         });
 
         const { intent: updated, evidence } = await deps.repository.recordReadinessCheck({
@@ -679,7 +838,38 @@ export function createApp(deps: AppDependencies) {
       const actor = getActor(res);
       assertLaunchpadAccess(actor);
       const intentId = typeof req.query.intentId === 'string' ? req.query.intentId : undefined;
-      const events = await deps.repository.listAuditEvents(intentId);
+      if (intentId) {
+        const intent = await deps.repository.getIntentById(intentId);
+        if (!intent) {
+          res.status(200).json({ events: [] });
+          return;
+        }
+        const service = await deps.repository.getServiceById(intent.serviceId);
+        if (!service) {
+          res.status(200).json({ events: [] });
+          return;
+        }
+        assertCanReadTeamResource(actor, service.ownerTeam);
+        const events = await deps.repository.listAuditEvents(intentId);
+        res.status(200).json({ events });
+        return;
+      }
+
+      const [allEvents, allIntents, allServices] = await Promise.all([
+        deps.repository.listAuditEvents(),
+        deps.repository.listIntents(),
+        deps.repository.listServices(),
+      ]);
+      const allowedServiceIds = new Set(
+        allServices.filter((s) => canReadTeamResource(actor, s.ownerTeam)).map((s) => s.id)
+      );
+      const allowedIntentIds = new Set(
+        allIntents.filter((i) => allowedServiceIds.has(i.serviceId)).map((i) => i.id)
+      );
+      const isAdmin = actor.launchpadRoles.includes('admin');
+      const events = allEvents.filter((ev) =>
+        ev.intentId ? allowedIntentIds.has(ev.intentId) : isAdmin
+      );
       res.status(200).json({ events });
     } catch (err) {
       next(err);

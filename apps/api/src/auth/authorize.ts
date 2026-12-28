@@ -21,6 +21,17 @@ export function assertLaunchpadAccess(principal: IdentityPrincipal): void {
   }
 }
 
+export function canReadTeamResource(principal: IdentityPrincipal, team: string): boolean {
+  return principal.launchpadRoles.length > 0 && isEntitledToTeam(principal, team);
+}
+
+export function assertCanReadTeamResource(principal: IdentityPrincipal, team: string): void {
+  assertLaunchpadAccess(principal);
+  if (!isEntitledToTeam(principal, team)) {
+    throw new AppError(403, 'FORBIDDEN', `Actor is not entitled to view resources for team "${team}".`);
+  }
+}
+
 export function assertCanCreateIntent(principal: IdentityPrincipal, service: ServiceDescriptor): void {
   assertLaunchpadAccess(principal);
   if (!hasAnyRole(principal, ['requester', 'admin'])) {

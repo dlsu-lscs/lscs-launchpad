@@ -26,12 +26,19 @@ describe('loadConfig (fail-closed guards)', () => {
   });
 
   it('rejects production without DATABASE_URL or ALLOWED_ORIGIN', () => {
+    const dokployEnv = {
+      EXECUTOR_MODE: 'dokploy',
+      DOKPLOY_API_URL: 'https://dash.example.dlsu-lscs.org',
+      DOKPLOY_API_KEY: 'dk-synthetic-placeholder',
+      DOKPLOY_SERVICE_APP_MAP: '{"reference-api":"app-123"}',
+    };
     expect(() =>
       loadConfig({
         NODE_ENV: 'production',
         IDENTITY_PROVIDER: 'core-v3',
         CORE_API_URL: 'https://core-v3.dlsu-lscs.org',
         CORE_API_KEY: 'lscs_0123456789abcdef0123',
+        ...dokployEnv,
       })
     ).toThrow(/DATABASE_URL/i);
 
@@ -42,6 +49,7 @@ describe('loadConfig (fail-closed guards)', () => {
         IDENTITY_PROVIDER: 'core-v3',
         CORE_API_URL: 'https://core-v3.dlsu-lscs.org',
         CORE_API_KEY: 'lscs_0123456789abcdef0123',
+        ...dokployEnv,
       })
     ).toThrow(/ALLOWED_ORIGIN/i);
   });
@@ -77,5 +85,70 @@ describe('loadConfig (fail-closed guards)', () => {
         CORE_API_KEY: 'eyJhbGciOiJIUzI1NiJ9.legacyjwt.sig',
       })
     ).toThrow(/lscs_/i);
+  });
+
+  it('fails closed on fixture executor or disabled digest enforcement in production', () => {
+    const baseProd = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://app:pass@db:5432/launchpad',
+      ALLOWED_ORIGIN: 'https://launchpad.dlsu-lscs.org',
+      BETTER_AUTH_SECRET: 'synthetic-test-only-config-check-32chars!',
+      BETTER_AUTH_URL: 'https://launchpad-api.dlsu-lscs.org',
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+      IDENTITY_PROVIDER: 'core-v3',
+      CORE_API_URL: 'https://core-v3.example.dlsu-lscs.org',
+      CORE_API_KEY: 'lscs_0123456789abcdef0123',
+    };
+    expect(() => loadConfig({ ...baseProd, EXECUTOR_MODE: 'fixture' })).toThrow(/EXECUTOR_MODE=fixture is forbidden/i);
+    expect(() =>
+      loadConfig({
+        ...baseProd,
+        EXECUTOR_MODE: 'dokploy',
+        DOKPLOY_API_URL: 'https://dash.example.dlsu-lscs.org',
+        DOKPLOY_API_KEY: 'dk-synthetic-placeholder',
+        DOKPLOY_SERVICE_APP_MAP: '{"reference-api":"app-123"}',
+        REQUIRE_ARTIFACT_DIGEST: 'false',
+      })
+    ).toThrow(/REQUIRE_ARTIFACT_DIGEST/i);
+  });
+
+  it('validates EXECUTOR_MODE=dokploy URL, key, and service-to-app map', () => {
+    expect(() =>
+      loadConfig({ NODE_ENV: 'development', EXECUTOR_MODE: 'dokploy' })
+    ).toThrow(/DOKPLOY_API_URL/i);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'development',
+        EXECUTOR_MODE: 'dokploy',
+        DOKPLOY_API_URL: 'http://dash.example.dlsu-lscs.org',
+        DOKPLOY_API_KEY: 'dk-synthetic-placeholder',
+        DOKPLOY_SERVICE_APP_MAP: '{"reference-api":"app-123"}',
+      })
+    ).toThrow(/https:\/\//i);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'test',
+        EXECUTOR_MODE: 'dokploy',
+        DOKPLOY_API_URL: 'http://127.0.0.1:3000',
+        DOKPLOY_API_KEY: 'dk-synthetic-placeholder',
+      })
+    ).toThrow(/DOKPLOY_SERVICE_APP_MAP/i);
+
+    const cfg = loadConfig({
+      NODE_ENV: 'test',
+      EXECUTOR_MODE: 'dokploy',
+      DOKPLOY_API_URL: 'https://dash.example.dlsu-lscs.org/',
+      DOKPLOY_API_KEY: 'dk-synthetic-placeholder',
+      DOKPLOY_SERVICE_APP_MAP: '{"reference-api":"dok-app-01"}',
+      CORE_V3_TEAM_MAP: '{"committee:SI":["reference-team"]}',
+    });
+    expect(cfg.executorMode).toBe('dokploy');
+    expect(cfg.requireArtifactDigest).toBe(true);
+    expect(cfg.dokployApiUrl).toBe('https://dash.example.dlsu-lscs.org');
+    expect(cfg.dokployAppMap).toEqual({ 'reference-api': 'dok-app-01' });
+    expect(cfg.coreV3TeamMap).toEqual({ 'committee:SI': ['reference-team'] });
   });
 });

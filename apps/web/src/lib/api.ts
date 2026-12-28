@@ -96,9 +96,19 @@ export type AuditEvent = {
 
 export type IntentDetail = {
   intent: DeploymentIntent;
+  service?: ServiceItem;
+  targetMapped?: boolean;
   executions: DeploymentExecution[];
   readinessChecks: ReadinessEvidence[];
   auditEvents: AuditEvent[];
+};
+
+export type ReconcileLookupResult = {
+  correlationId: string;
+  executorMode: 'fixture' | 'dokploy';
+  found: boolean;
+  externalDeploymentId: string | null;
+  status: string | null;
 };
 
 export type SessionPrincipal = {
@@ -118,6 +128,9 @@ export type SessionState = {
   mode: 'fixture' | 'core-v3';
   authEngine: 'better-auth' | 'test-seam';
   googleOAuthConfigured: boolean;
+  executorMode?: 'fixture' | 'dokploy';
+  requireArtifactDigest?: boolean;
+  readinessOverrideAllowed?: boolean;
   principal: SessionPrincipal | null;
 };
 

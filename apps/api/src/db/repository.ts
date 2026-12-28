@@ -103,6 +103,13 @@ export interface LaunchpadRepository {
   completeDispatch(input: CompleteDispatchInput): Promise<{ intent: DeploymentIntent; execution: DeploymentExecution }>;
   reconcileIntent(input: ReconcileIntentInput): Promise<{ intent: DeploymentIntent; execution: DeploymentExecution | null }>;
   recordReadinessCheck(input: RecordReadinessInput): Promise<{ intent: DeploymentIntent; evidence: ReadinessEvidence }>;
+  appendAuditEvent(input: {
+    intentId: string | null;
+    eventType: string;
+    actor: IdentityPrincipal;
+    requestId: string;
+    metadata: Record<string, unknown>;
+  }): Promise<AuditEvent>;
   listAuditEvents(intentId?: string): Promise<AuditEvent[]>;
 }
 
@@ -783,6 +790,28 @@ export class PostgresLaunchpadRepository implements LaunchpadRepository {
     });
   }
 
+  async appendAuditEvent(input: {
+    intentId: string | null;
+    eventType: string;
+    actor: IdentityPrincipal;
+    requestId: string;
+    metadata: Record<string, unknown>;
+  }): Promise<AuditEvent> {
+    const [row] = await this.db
+      .insert(schema.auditEvents)
+      .values({
+        intentId: input.intentId,
+        eventType: input.eventType,
+        actorId: input.actor.id,
+        actorEmail: input.actor.email,
+        requestId: input.requestId,
+        metadata: input.metadata,
+      })
+      .returning();
+    if (!row) throw new AppError(500, 'INTERNAL_ERROR', 'Failed to persist audit event.');
+    return mapAuditRow(row);
+  }
+
   async listAuditEvents(intentId?: string): Promise<AuditEvent[]> {
     if (intentId && !UUID_RE.test(intentId)) return [];
     const query = intentId
@@ -1205,6 +1234,27 @@ export class InMemoryLaunchpadRepository implements LaunchpadRepository {
       createdAt: now,
     });
     return { intent: updated, evidence };
+  }
+
+  async appendAuditEvent(input: {
+    intentId: string | null;
+    eventType: string;
+    actor: IdentityPrincipal;
+    requestId: string;
+    metadata: Record<string, unknown>;
+  }): Promise<AuditEvent> {
+    const ev: AuditEvent = {
+      id: randomUUID(),
+      intentId: input.intentId,
+      eventType: input.eventType,
+      actorId: input.actor.id,
+      actorEmail: input.actor.email,
+      requestId: input.requestId,
+      metadata: input.metadata,
+      createdAt: new Date().toISOString(),
+    };
+    this.audits.push(ev);
+    return ev;
   }
 
   async listAuditEvents(intentId?: string): Promise<AuditEvent[]> {

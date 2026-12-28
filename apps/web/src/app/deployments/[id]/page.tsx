@@ -6,16 +6,21 @@ import { useCallback, useEffect, useState } from 'react';
 import { FiChevronLeft } from 'react-icons/fi';
 import { AppShell } from '@/components/AppShell';
 import { StatusPill } from '@/components/StatusPill';
-import { apiFetch, ApiError } from '@/lib/api';
-import type { IntentDetail } from '@/lib/api';
+import { apiFetch, ApiError, getSession } from '@/lib/api';
+import type { IntentDetail, ReconcileLookupResult } from '@/lib/api';
 
 export default function DeploymentDetailPage() {
   const params = useParams<{ id: string }>();
   const [bundle, setBundle] = useState<IntentDetail | null>(null);
+  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy'>('fixture');
+  const [readinessOverrideAllowed, setReadinessOverrideAllowed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [presentKeys, setPresentKeys] = useState<Record<string, boolean>>({});
   const [reconcileNote, setReconcileNote] = useState('Confirmed state via operator inspection.');
+  const [reconcileExternalId, setReconcileExternalId] = useState('');
+  const [lookupResult, setLookupResult] = useState<ReconcileLookupResult | null>(null);
   const [targetUrl, setTargetUrl] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -23,8 +28,23 @@ export default function DeploymentDetailPage() {
     setLoading(true);
     setError(null);
     try {
-      const data = await apiFetch<IntentDetail>(`/api/v1/intents/${encodeURIComponent(params.id)}`);
+      const [data, sess] = await Promise.all([
+        apiFetch<IntentDetail>(`/api/v1/intents/${encodeURIComponent(params.id)}`),
+        getSession().catch(() => null),
+      ]);
       setBundle(data);
+      const resolvedMode = sess?.executorMode ?? 'fixture';
+      setExecutorMode(resolvedMode);
+      setReadinessOverrideAllowed(Boolean(sess?.readinessOverrideAllowed));
+      if (data.service) {
+        setPresentKeys((prev) => {
+          const next = { ...prev };
+          for (const key of data.service!.requiredConfigKeys) {
+            if (!(key in next)) next[key] = resolvedMode === 'fixture';
+          }
+          return next;
+        });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load deployment detail.');
     } finally {
@@ -56,6 +76,42 @@ export default function DeploymentDetailPage() {
       setBusy(false);
     }
   };
+
+  const handleReconcileLookup = async () => {
+    if (!bundle) return;
+    setBusy(true);
+    setActionMsg(null);
+    try {
+      const res = await apiFetch<ReconcileLookupResult>(
+        `/api/v1/intents/${bundle.intent.id}/reconcile/lookup`,
+        { method: 'POST', body: {} }
+      );
+      setLookupResult(res);
+      if (res.externalDeploymentId) setReconcileExternalId(res.externalDeploymentId);
+      setActionMsg({
+        tone: 'ok',
+        text: res.found
+          ? `Found matching ${res.executorMode} execution (${res.externalDeploymentId ?? 'no ID'}, status: ${res.status ?? 'unknown'}).`
+          : `No matching ${res.executorMode} execution found for correlation ${res.correlationId.slice(0, 8)}.`,
+      });
+      await load();
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? `${err.code}: ${err.message}`
+          : err instanceof Error
+            ? err.message
+            : 'Lookup failed.';
+      setActionMsg({ tone: 'err', text: msg });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isDokploy = executorMode === 'dokploy';
+  const unmappedTarget = isDokploy && bundle?.targetMapped === false;
+  const requiredKeys = bundle?.service?.requiredConfigKeys ?? [];
+  const selectedConfigKeys = requiredKeys.filter((k) => presentKeys[k]);
 
   return (
     <AppShell title={bundle ? `Intent ${bundle.intent.commitSha.slice(0, 7)}` : 'Deployment'}>
@@ -93,13 +149,23 @@ export default function DeploymentDetailPage() {
             <StatusPill status={bundle.intent.status} />
           </div>
 
-          <div className="lp-sheet grid grid-cols-1 divide-y divide-[var(--line)] md:grid-cols-3 md:divide-x md:divide-y-0">
+          <div className="lp-sheet grid grid-cols-1 divide-y divide-[var(--line)] md:grid-cols-4 md:divide-x md:divide-y-0">
             <div className="p-4">
               <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--ink-3)]">
                 Intent SHA-256
               </div>
               <div className="mono mt-1 break-all text-[12px] text-[var(--ink)]">
                 {bundle.intent.intentSha256.slice(0, 24)}…
+              </div>
+            </div>
+            <div className="p-4">
+              <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--ink-3)]">
+                Artifact digest
+              </div>
+              <div className="mono mt-1 break-all text-[12px] text-[var(--ink)]">
+                {bundle.intent.artifactDigest
+                  ? `${bundle.intent.artifactDigest.slice(0, 23)}…`
+                  : 'None'}
               </div>
             </div>
             <div className="p-4">
@@ -122,16 +188,58 @@ export default function DeploymentDetailPage() {
             <div className="mb-3 text-[13px] font-semibold text-[var(--ink)]">
               Workflow actions{' '}
               <span className="font-normal text-[var(--ink-3)]">
-                (fixture executor only — zero live Dokploy calls)
+                {isDokploy
+                  ? '(Dokploy REST executor — immutable digest & HTTPS readiness enforced)'
+                  : '(fixture executor only — zero live Dokploy calls)'}
               </span>
             </div>
+
+            {unmappedTarget && (
+              <div
+                role="alert"
+                className="mb-3 rounded-md border border-[var(--danger-ink)]/30 bg-[var(--danger-bg)] px-3 py-2 text-[12.5px] text-[var(--danger-ink)]"
+              >
+                Dispatch blocked: service <span className="mono">{bundle.intent.serviceId}</span> has no trusted Dokploy applicationId mapping.
+              </div>
+            )}
+
+            {requiredKeys.length > 0 && (
+              <div
+                role="group"
+                aria-labelledby="preflight-keys-label"
+                className="mb-3 rounded-md border border-[var(--line)] bg-[var(--well)] p-3"
+              >
+                <div
+                  id="preflight-keys-label"
+                  className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--ink-3)]"
+                >
+                  Preflight config key names present (values never read)
+                </div>
+                <div className="mt-2 flex flex-wrap gap-4">
+                  {requiredKeys.map((key) => (
+                    <label key={key} className="inline-flex items-center gap-2 text-[12.5px] text-[var(--ink)]">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(presentKeys[key])}
+                        onChange={(e) =>
+                          setPresentKeys((prev) => ({ ...prev, [key]: e.target.checked }))
+                        }
+                        className="h-4 w-4 rounded border-[var(--line-strong)]"
+                      />
+                      <span className="mono">{key}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 disabled={busy}
                 onClick={() =>
                   void runAction('Preflight', `/api/v1/intents/${bundle.intent.id}/preflight`, {
-                    presentConfigKeys: ['APP_ENV', 'PORT', 'PUBLIC_ENV'],
+                    presentConfigKeys: selectedConfigKeys,
                   })
                 }
                 className="inline-flex min-h-10 items-center rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3.5 text-[13px] font-semibold hover:bg-[var(--hover)] disabled:opacity-50"
@@ -144,7 +252,9 @@ export default function DeploymentDetailPage() {
                 onClick={() =>
                   void runAction('Approve', `/api/v1/intents/${bundle.intent.id}/approve`, {
                     expectedIntentSha256: bundle.intent.intentSha256,
-                    rationale: 'Reviewed exact commit SHA in nonprod portal.',
+                    rationale: isDokploy
+                      ? 'Reviewed exact commit SHA and artifact digest.'
+                      : 'Reviewed exact commit SHA in nonprod portal.',
                   })
                 }
                 className="inline-flex min-h-10 items-center rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3.5 text-[13px] font-semibold hover:bg-[var(--hover)] disabled:opacity-50"
@@ -153,17 +263,19 @@ export default function DeploymentDetailPage() {
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || unmappedTarget}
                 onClick={() =>
-                  void runAction('Dispatch (fixture)', `/api/v1/intents/${bundle.intent.id}/dispatch`, {
-                    simulateOutcome: 'ok',
-                  })
+                  void runAction(
+                    isDokploy ? 'Dispatch to Dokploy' : 'Dispatch (fixture)',
+                    `/api/v1/intents/${bundle.intent.id}/dispatch`,
+                    isDokploy ? {} : { simulateOutcome: 'ok' }
+                  )
                 }
                 className="lp-btn-primary inline-flex min-h-10 items-center rounded-md px-3.5 text-[13px] font-semibold disabled:opacity-50"
               >
-                Dispatch (fixture)
+                {isDokploy ? 'Dispatch to Dokploy' : 'Dispatch (fixture)'}
               </button>
-              {process.env.NEXT_PUBLIC_ENABLE_FIXTURE_AUTH === 'true' && (
+              {!isDokploy && process.env.NEXT_PUBLIC_ENABLE_FIXTURE_AUTH === 'true' && (
                 <button
                   type="button"
                   disabled={busy}
@@ -187,25 +299,58 @@ export default function DeploymentDetailPage() {
                   Reconciliation required — blind retry blocked
                 </div>
                 <p className="mt-1 text-[12.5px] text-[var(--ink-2)]">
-                  Previous dispatch timed out. The single-writer slot remains locked until an authorized reviewer reconciles the actual outcome.
+                  Previous dispatch timed out or returned an ambiguous status. Query executor history before reconciling the single-writer slot.
                 </p>
-                <label htmlFor="reconcileNote" className="mt-3 block text-[12px] font-semibold text-[var(--ink)]">
-                  Reconciliation note
-                </label>
-                <input
-                  id="reconcileNote"
-                  value={reconcileNote}
-                  onChange={(e) => setReconcileNote(e.target.value)}
-                  className="mt-1 h-10 w-full max-w-lg rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3 text-[13px]"
-                />
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy || unmappedTarget}
+                    onClick={() => void handleReconcileLookup()}
+                    className="inline-flex min-h-10 items-center rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3.5 text-[13px] font-semibold hover:bg-[var(--hover)] disabled:opacity-50"
+                  >
+                    {isDokploy ? 'Query Dokploy history' : 'Query fixture history'}
+                  </button>
+                  {lookupResult && (
+                    <span className="mono text-[12px] text-[var(--ink-2)]">
+                      {lookupResult.found
+                        ? `Matched ${lookupResult.externalDeploymentId ?? 'execution'} (${lookupResult.status ?? 'unknown'})`
+                        : `No match for corr ${lookupResult.correlationId.slice(0, 8)}`}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="reconcileExternalId" className="block text-[12px] font-semibold text-[var(--ink)]">
+                      External deployment ID{isDokploy ? ' (required to confirm running)' : ''}
+                    </label>
+                    <input
+                      id="reconcileExternalId"
+                      value={reconcileExternalId}
+                      onChange={(e) => setReconcileExternalId(e.target.value)}
+                      placeholder="Populated by executor history lookup"
+                      className="mono mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3 text-[12.5px]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="reconcileNote" className="block text-[12px] font-semibold text-[var(--ink)]">
+                      Reconciliation note
+                    </label>
+                    <input
+                      id="reconcileNote"
+                      value={reconcileNote}
+                      onChange={(e) => setReconcileNote(e.target.value)}
+                      className="mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3 text-[13px]"
+                    />
+                  </div>
+                </div>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || (isDokploy && !reconcileExternalId.trim())}
                     onClick={() =>
                       void runAction('Reconcile (confirmed running)', `/api/v1/intents/${bundle.intent.id}/reconcile`, {
                         resolution: 'confirmed_running',
-                        externalDeploymentId: 'dok-reconciled-fixture',
+                        ...(reconcileExternalId.trim() ? { externalDeploymentId: reconcileExternalId.trim() } : {}),
                         note: reconcileNote.trim(),
                       })
                     }
@@ -234,21 +379,29 @@ export default function DeploymentDetailPage() {
               <div className="mt-4 rounded-md border border-[var(--line)] bg-[var(--well)] p-3.5">
                 <div className="text-[13px] font-semibold text-[var(--ink)]">Independent readiness verification</div>
                 <p className="mt-1 text-[12.5px] text-[var(--ink-2)]">
-                  Checks JSON readiness payload, service identity, and expected commit revision before releasing the single-writer slot.
+                  Checks TLS, JSON readiness payload, service identity, expected commit revision{bundle.intent.artifactDigest ? ', and artifact digest' : ''} before releasing the single-writer slot.
                 </p>
                 <div className="mt-2.5 flex flex-wrap items-end gap-2">
-                  <div className="min-w-[240px] flex-1">
-                    <label htmlFor="targetUrl" className="block text-[12px] font-semibold text-[var(--ink)]">
-                      Target URL (optional override)
-                    </label>
-                    <input
-                      id="targetUrl"
-                      value={targetUrl}
-                      onChange={(e) => setTargetUrl(e.target.value)}
-                      placeholder="Default: service FQDN policy"
-                      className="mono mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3 text-[12.5px]"
-                    />
-                  </div>
+                  {readinessOverrideAllowed ? (
+                    <div className="min-w-[240px] flex-1">
+                      <label htmlFor="targetUrl" className="block text-[12px] font-semibold text-[var(--ink)]">
+                        Target URL (optional loopback test override)
+                      </label>
+                      <input
+                        id="targetUrl"
+                        value={targetUrl}
+                        onChange={(e) => setTargetUrl(e.target.value)}
+                        placeholder="Default: service FQDN policy"
+                        className="mono mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3 text-[12.5px]"
+                      />
+                    </div>
+                  ) : (
+                    bundle.service && (
+                      <div className="mono min-w-[240px] flex-1 rounded-md border border-[var(--line)] bg-[var(--sheet)] px-3 py-2 text-[12.5px] text-[var(--ink-2)]">
+                        https://{bundle.service.fqdnPolicy}{bundle.service.readinessPath}
+                      </div>
+                    )
+                  )}
                   <button
                     type="button"
                     disabled={busy}
@@ -256,7 +409,7 @@ export default function DeploymentDetailPage() {
                       void runAction(
                         'Verify readiness',
                         `/api/v1/intents/${bundle.intent.id}/verify-readiness`,
-                        targetUrl.trim() ? { targetUrl: targetUrl.trim() } : {}
+                        readinessOverrideAllowed && targetUrl.trim() ? { targetUrl: targetUrl.trim() } : {}
                       )
                     }
                     className="lp-btn-primary inline-flex min-h-10 items-center rounded-md px-3.5 text-[13px] font-semibold disabled:opacity-50"

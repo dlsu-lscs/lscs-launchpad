@@ -7,6 +7,7 @@ import { InMemoryLaunchpadRepository } from '../src/db/repository.ts';
 import { FixtureIdentityProvider } from '../src/identity/fixture-provider.ts';
 import { IdentityUnavailableError } from '../src/identity/port.ts';
 import type { IdentityPort } from '../src/identity/port.ts';
+import type { DeploymentExecutorPort, DispatchRequest } from '../src/deploy/executor.ts';
 import { createApp } from '../src/app.ts';
 
 const ORIGIN = 'http://127.0.0.1:3000';
@@ -279,5 +280,205 @@ describe('Launchpad API foundation', () => {
     expect(joined).not.toContain('SUPER_SECRET_KEY');
     expect(joined).not.toContain('SECRET_COOKIE');
     expect(joined).toContain('[REDACTED]');
+  });
+});
+
+describe('Live integration wiring & security gates', () => {
+  it('enforces team-scoped read authorization on services, intents, and audit events', async () => {
+    const { app } = makeTestApp();
+    const listSvc = await request(app)
+      .get('/api/v1/services')
+      .set('x-launchpad-test-email', 'carol.other@dlsu.edu.ph');
+    expect(listSvc.status).toBe(200);
+    expect(listSvc.body.services).toEqual([]);
+
+    const oneSvc = await request(app)
+      .get('/api/v1/services/reference-api')
+      .set('x-launchpad-test-email', 'carol.other@dlsu.edu.ph');
+    expect(oneSvc.status).toBe(403);
+
+    const created = await request(app)
+      .post('/api/v1/intents')
+      .set('Origin', ORIGIN)
+      .set('Idempotency-Key', 'team-scope-key-01')
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({
+        serviceId: 'reference-api',
+        environment: 'development',
+        repo: 'dlsu-lscs/reference-api',
+        commitSha: VALID_COMMIT,
+        artifactDigest: VALID_DIGEST,
+        configSchemaVersion: '1.0',
+        summary: 'Team scoped read test',
+      });
+    expect(created.status).toBe(201);
+    const intentId = created.body.intent.id as string;
+
+    const otherIntent = await request(app)
+      .get(`/api/v1/intents/${intentId}`)
+      .set('x-launchpad-test-email', 'carol.other@dlsu.edu.ph');
+    expect(otherIntent.status).toBe(403);
+
+    const otherAudit = await request(app)
+      .get(`/api/v1/audit-events?intentId=${intentId}`)
+      .set('x-launchpad-test-email', 'carol.other@dlsu.edu.ph');
+    expect(otherAudit.status).toBe(403);
+  });
+
+  it('enforces immutable digest, mapped Dokploy target, no simulateOutcome, reconciliation lookup, and blocks readiness override', async () => {
+    const dispatches: DispatchRequest[] = [];
+    const lookups: Array<{ appId: string; corrId: string }> = [];
+    const mockDokploy: DeploymentExecutorPort = {
+      mode: 'dokploy',
+      async dispatch(req) {
+        dispatches.push(req);
+        return {
+          outcome: 'unknown_reconcile',
+          externalDeploymentId: null,
+          errorCode: 'DOKPLOY_TRANSPORT_UNKNOWN',
+          errorSummary: 'Simulated ambiguous response.',
+        };
+      },
+      async lookupByCorrelation(applicationId, correlationId) {
+        lookups.push({ appId: applicationId, corrId: correlationId });
+        return { found: true, externalDeploymentId: 'dok-live-999', status: 'done' };
+      },
+    };
+
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      ALLOWED_ORIGIN: ORIGIN,
+      IDENTITY_PROVIDER: 'fixture',
+      EXECUTOR_MODE: 'dokploy',
+      DOKPLOY_API_URL: 'https://dash.example.dlsu-lscs.org',
+      DOKPLOY_API_KEY: 'dk-mock-secret',
+      DOKPLOY_SERVICE_APP_MAP: '{"reference-api":"mapped-dok-app-42"}',
+      LOG_LEVEL: 'info',
+    });
+    const repository = new InMemoryLaunchpadRepository();
+    const app = createApp({
+      config,
+      logger: createLogger({ level: 'silent' }),
+      identity: new FixtureIdentityProvider(),
+      repository,
+      executor: mockDokploy,
+      checkDbReady: async () => true,
+    });
+
+    // Missing artifactDigest rejected in dokploy mode.
+    const noDigest = await request(app)
+      .post('/api/v1/intents')
+      .set('Origin', ORIGIN)
+      .set('Idempotency-Key', 'dok-no-digest-01')
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({
+        serviceId: 'reference-api',
+        environment: 'development',
+        repo: 'dlsu-lscs/reference-api',
+        commitSha: VALID_COMMIT,
+        configSchemaVersion: '1.0',
+        summary: 'Missing digest should fail',
+      });
+    expect(noDigest.status).toBe(422);
+    expect(noDigest.body.code).toBe('ARTIFACT_DIGEST_REQUIRED');
+
+    // Unmapped service fails closed on dispatch before touching executor.
+    const unmappedCreated = await request(app)
+      .post('/api/v1/intents')
+      .set('Origin', ORIGIN)
+      .set('Idempotency-Key', 'dok-unmapped-01')
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({
+        serviceId: 'sandbox-web',
+        environment: 'development',
+        repo: 'dlsu-lscs/sandbox-web',
+        commitSha: VALID_COMMIT,
+        artifactDigest: VALID_DIGEST,
+        configSchemaVersion: '1.0',
+        summary: 'Unmapped service intent',
+      });
+    expect(unmappedCreated.status).toBe(201);
+    const unmappedId = unmappedCreated.body.intent.id as string;
+    await request(app)
+      .post(`/api/v1/intents/${unmappedId}/preflight`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({ presentConfigKeys: ['PUBLIC_ENV'] });
+    await request(app)
+      .post(`/api/v1/intents/${unmappedId}/approve`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ expectedIntentSha256: unmappedCreated.body.intent.intentSha256, rationale: 'Approve unmapped' });
+    const unmappedDispatch = await request(app)
+      .post(`/api/v1/intents/${unmappedId}/dispatch`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({});
+    expect(unmappedDispatch.status).toBe(503);
+    expect(unmappedDispatch.body.code).toBe('EXECUTOR_TARGET_UNMAPPED');
+    expect(dispatches).toHaveLength(0);
+
+    // Mapped service dispatches with mapped applicationId and strips simulateOutcome.
+    const created = await request(app)
+      .post('/api/v1/intents')
+      .set('Origin', ORIGIN)
+      .set('Idempotency-Key', 'dok-mapped-01')
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({
+        serviceId: 'reference-api',
+        environment: 'development',
+        repo: 'dlsu-lscs/reference-api',
+        commitSha: VALID_COMMIT,
+        artifactDigest: VALID_DIGEST,
+        configSchemaVersion: '1.0',
+        summary: 'Mapped Dokploy intent',
+      });
+    const intentId = created.body.intent.id as string;
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/preflight`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({ presentConfigKeys: ['APP_ENV', 'PORT'] });
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/approve`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ expectedIntentSha256: created.body.intent.intentSha256, rationale: 'Approved exact digest' });
+
+    const disp = await request(app)
+      .post(`/api/v1/intents/${intentId}/dispatch`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ simulateOutcome: 'ok' });
+    expect(disp.status).toBe(504);
+    expect(dispatches).toHaveLength(1);
+    expect(dispatches[0]?.applicationId).toBe('mapped-dok-app-42');
+    expect(dispatches[0]?.simulateOutcome).toBeUndefined();
+
+    // Evidence-based reconciliation lookup uses mapped applicationId & audits query.
+    const lookupRes = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile/lookup`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({});
+    expect(lookupRes.status).toBe(200);
+    expect(lookupRes.body.found).toBe(true);
+    expect(lookupRes.body.externalDeploymentId).toBe('dok-live-999');
+    expect(lookups[0]?.appId).toBe('mapped-dok-app-42');
+
+    // Reconcile running -> attempting custom targetUrl override on verify-readiness is denied (403).
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ resolution: 'confirmed_running', externalDeploymentId: 'dok-live-999', note: 'Verified via lookup.' });
+
+    const badOverride = await request(app)
+      .post(`/api/v1/intents/${intentId}/verify-readiness`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ targetUrl: 'http://169.254.169.254/latest/meta-data/' });
+    expect(badOverride.status).toBe(403);
+    expect(badOverride.body.code).toBe('READINESS_TARGET_DENIED');
   });
 });

@@ -127,4 +127,13 @@ describe('DokployHttpExecutor (loopback mock contract)', () => {
     expect(rTimeout.outcome).toBe('unknown_reconcile');
     expect(rTimeout.errorCode).toBe('DOKPLOY_TRANSPORT_UNKNOWN');
   });
+
+  it('rejects insecure non-loopback HTTP URLs and blank API keys', () => {
+    expect(() =>
+      new DokployHttpExecutor({ baseUrl: 'http://dash.example.dlsu-lscs.org', apiKey: 'dk_test_key' })
+    ).toThrow(/HTTPS/i);
+    expect(() =>
+      new DokployHttpExecutor({ baseUrl: 'https://dash.example.dlsu-lscs.org', apiKey: '   ' })
+    ).toThrow(/API key/i);
+  });
 });
