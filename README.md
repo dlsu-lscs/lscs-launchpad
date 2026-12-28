@@ -79,5 +79,5 @@ docker build --build-arg NEXT_PUBLIC_API_URL=https://<api-host> -f apps/web/Dock
 
 ## Licenses
 
+- Licensed under the **Apache License 2.0** (see [LICENSE](./LICENSE), matching sibling LSCS repositories).
 - Bundled font files in `apps/web/public/fonts/` retain their original **SIL Open Font License 1.1 (`OFL-1.1`)** notices.
-- Repository root license selection is **pending explicit organizational approval** (*Apache-2.0* is recommended for consistency with related LSCS services).

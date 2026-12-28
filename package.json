@@ -2,6 +2,7 @@
   "name": "lscs-launchpad",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "LSCS Internal Developer Platform — thin, governed Golden Path portal and API",
   "workspaces": [
