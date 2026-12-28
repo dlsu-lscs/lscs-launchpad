@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798454907321,
+      "tag": "0000_free_hitman",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798455668360,
+      "tag": "0001_solid_goliath",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798463416385,
+      "tag": "0002_adorable_sharon_ventura",
+      "breakpoints": true
+    }
+  ]
+}

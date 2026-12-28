@@ -1,0 +1,26 @@
+# Local nonproduction PostgreSQL 18 only. Never use these credentials outside localhost.
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: launchpad_dev
+      POSTGRES_USER: launchpad_app
+      POSTGRES_PASSWORD: local-only-not-prod
+    ports:
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - launchpad_pg_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U launchpad_app -d launchpad_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+volumes:
+  launchpad_pg_data:

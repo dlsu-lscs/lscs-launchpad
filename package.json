@@ -1,0 +1,23 @@
+{
+  "name": "lscs-launchpad",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LSCS Internal Developer Platform — thin, governed Golden Path portal and API",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=24.16.0 <25"
+  },
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test:api": "npm run test --workspace=@lscs-launchpad/api",
+    "test:e2e": "node tests/e2e/governed-workflow.mjs",
+    "test": "npm run test:api",
+    "build:web": "npm run build --workspace=@lscs-launchpad/web",
+    "db:generate": "npm run db:generate --workspace=@lscs-launchpad/api",
+    "check": "npm run typecheck && npm test"
+  }
+}
