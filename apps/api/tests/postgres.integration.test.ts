@@ -290,7 +290,7 @@ describePg('PostgresLaunchpadRepository (real PostgreSQL 18 integration)', () =>
     ).rejects.toMatchObject({ code: 'INVALID_STATE_TRANSITION' });
 
     // Dispatch blocked until preflight passes
-    await expect(repo.beginDispatch(intent.id, 'corr-pg-001', BOB, 'req-nopreflight')).rejects.toMatchObject({
+    await expect(repo.beginDispatch(intent.id, 'corr-pg-001', 'fixture', BOB, 'req-nopreflight')).rejects.toMatchObject({
       code: 'PREFLIGHT_REQUIRED',
     });
 
@@ -298,8 +298,17 @@ describePg('PostgresLaunchpadRepository (real PostgreSQL 18 integration)', () =>
     const report = runPreflight(service!, intent, { presentConfigKeys: ['APP_ENV', 'PORT'] });
     await repo.recordPreflight(intent.id, report, ALICE, 'req-preflight');
 
-    // Begin dispatch & simulate uncertain timeout
-    await repo.beginDispatch(intent.id, 'corr-pg-001', BOB, 'req-disp-start');
+    // Begin dispatch -> durable in-flight execution row persisted BEFORE external call (crash recovery).
+    await repo.beginDispatch(intent.id, 'corr-pg-001', 'fixture', BOB, 'req-disp-start');
+    const inFlight = await repo.getIntentDetail(intent.id);
+    expect(inFlight?.executions).toHaveLength(1);
+    expect(inFlight?.executions[0]).toMatchObject({
+      correlationId: 'corr-pg-001',
+      outcome: 'unknown_reconcile',
+      errorCode: 'DISPATCH_IN_FLIGHT',
+    });
+
+    // Simulate uncertain timeout -> updates existing execution row in place (zero duplicates).
     const timedOut = await repo.completeDispatch({
       intentId: intent.id,
       correlationId: 'corr-pg-001',
@@ -312,9 +321,10 @@ describePg('PostgresLaunchpadRepository (real PostgreSQL 18 integration)', () =>
       requestId: 'req-disp-timeout',
     });
     expect(timedOut.intent.status).toBe('unknown_reconcile');
+    expect((await repo.getIntentDetail(intent.id))?.executions).toHaveLength(1);
 
     // Blind retry MUST be blocked while unknown_reconcile
-    await expect(repo.beginDispatch(intent.id, 'corr-pg-002', BOB, 'req-blind-retry')).rejects.toMatchObject({
+    await expect(repo.beginDispatch(intent.id, 'corr-pg-002', 'fixture', BOB, 'req-blind-retry')).rejects.toMatchObject({
       code: 'RECONCILIATION_REQUIRED',
     });
 

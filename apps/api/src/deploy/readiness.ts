@@ -66,6 +66,7 @@ function isBlockedIp(rawIp: string): boolean {
   if (/^fe[89ab]/.test(ip)) return true; // link-local
   if (ip.startsWith('ff')) return true; // multicast
   if (ip.startsWith('2001:db8:')) return true; // documentation
+  if (ip.startsWith('64:ff9b:') || ip.startsWith('2002:') || ip.startsWith('100::')) return true; // NAT64 / 6to4 / discard
   return false;
 }
 
@@ -208,8 +209,13 @@ export async function verifyEndpointReadiness(options: {
         headers: { Accept: 'application/json' },
         ...(pinnedAddress
           ? {
-              lookup: (_host, _opts, cb) => {
-                cb(null, pinnedAddress.address, pinnedAddress.family);
+              autoSelectFamily: false,
+              lookup: (_host, opts, cb) => {
+                if (opts && opts.all) {
+                  cb(null, [{ address: pinnedAddress.address, family: pinnedAddress.family }]);
+                } else {
+                  cb(null, pinnedAddress.address, pinnedAddress.family);
+                }
               },
             }
           : {}),

@@ -353,6 +353,7 @@ describe('Live integration wiring & security gates', () => {
       DOKPLOY_API_URL: 'https://dash.example.dlsu-lscs.org',
       DOKPLOY_API_KEY: 'dk-mock-secret',
       DOKPLOY_SERVICE_APP_MAP: '{"reference-api":"mapped-dok-app-42"}',
+      DOKPLOY_IMAGE_REPO_MAP: '{"reference-api":"ghcr.io/dlsu-lscs/reference-api"}',
       LOG_LEVEL: 'info',
     });
     const repository = new InMemoryLaunchpadRepository();
@@ -453,6 +454,7 @@ describe('Live integration wiring & security gates', () => {
     expect(disp.status).toBe(504);
     expect(dispatches).toHaveLength(1);
     expect(dispatches[0]?.applicationId).toBe('mapped-dok-app-42');
+    expect(dispatches[0]?.expectedImageRepo).toBe('ghcr.io/dlsu-lscs/reference-api');
     expect(dispatches[0]?.simulateOutcome).toBeUndefined();
 
     // Evidence-based reconciliation lookup uses mapped applicationId & audits query.
@@ -465,6 +467,14 @@ describe('Live integration wiring & security gates', () => {
     expect(lookupRes.body.found).toBe(true);
     expect(lookupRes.body.externalDeploymentId).toBe('dok-live-999');
     expect(lookups[0]?.appId).toBe('mapped-dok-app-42');
+
+    // Confirming running without externalDeploymentId is rejected server-side in dokploy mode.
+    const missingExt = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ resolution: 'confirmed_running', note: 'Missing external id check.' });
+    expect(missingExt.status).toBe(422);
 
     // Reconcile running -> attempting custom targetUrl override on verify-readiness is denied (403).
     await request(app)

@@ -53,6 +53,7 @@ describe('Better Auth configuration, eligibility guard, and open-redirect defens
       DOKPLOY_API_URL: 'https://dash.example.dlsu-lscs.org',
       DOKPLOY_API_KEY: 'dk-synthetic-placeholder',
       DOKPLOY_SERVICE_APP_MAP: '{"reference-api":"app-123"}',
+      DOKPLOY_IMAGE_REPO_MAP: '{"reference-api":"ghcr.io/dlsu-lscs/reference-api"}',
     };
 
     expect(() => loadConfig(baseProd)).toThrow(/BETTER_AUTH_SECRET/);

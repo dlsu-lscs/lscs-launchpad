@@ -191,6 +191,8 @@ describe('verifyEndpointReadiness (loopback HTTPS)', () => {
       'https://192.168.1.10/readyz',
       'https://[::1]/readyz',
       'https://[::ffff:127.0.0.1]/readyz',
+      'https://[64:ff9b::127.0.0.1]/readyz',
+      'https://[2002:7f00:0001::]/readyz',
       'https://user:pass@example.com/readyz',
       'http://example.com/readyz',
     ];

@@ -5,6 +5,7 @@ export type DispatchRequest = {
   serviceId: string;
   environment: 'development' | 'staging';
   applicationId: string;
+  expectedImageRepo?: string | null;
   commitSha: string;
   artifactDigest: string | null;
   simulateOutcome?: 'ok' | 'timeout' | 'error';
@@ -78,8 +79,13 @@ export class FixtureDeploymentExecutor implements DeploymentExecutorPort {
 
 /**
  * Dokploy REST API adapter (tested against controlled loopback mocks until F01 clears live target).
- * NOTE: Dokploy POST /api/application.deploy has NO native idempotency key or SHA parameter,
- * so Launchpad embeds `launchpad:<correlationId>` inside `title`/`description` for reconciliation.
+ * IMPORTANT: Dokploy POST /api/application.deploy does NOT accept `dockerImage`, `digest`, or `commitSha`.
+ * Therefore dispatch() verifies the target slot via GET /api/application.one BEFORE triggering deploy:
+ *  - `autoDeploy` MUST be false (single-writer invariant)
+ *  - `sourceType` MUST be "docker" (no mutable Git branch builds)
+ *  - `dockerImage` MUST equal `${expectedImageRepo}@${artifactDigest}` verbatim
+ * Description metadata carries `launchpad:<correlationId>` ONLY for post-timeout reconciliation lookup.
+ * Note: Build provenance binding (repo + commitSha -> artifactDigest) must be verified by CI/registry attestation.
  */
 export class DokployHttpExecutor implements DeploymentExecutorPort {
   readonly mode = 'dokploy' as const;
@@ -117,6 +123,89 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
         errorSummary: 'Missing trusted Dokploy applicationId mapping for service.',
       };
     }
+    if (!request.artifactDigest || !/^sha256:[0-9a-f]{64}$/.test(request.artifactDigest)) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_DIGEST_REQUIRED',
+        errorSummary: 'Immutable OCI sha256 artifact digest is required before Dokploy dispatch.',
+      };
+    }
+    if (!request.expectedImageRepo?.trim()) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_IMAGE_REPO_UNMAPPED',
+        errorSummary: 'Missing trusted OCI image repository mapping for service.',
+      };
+    }
+
+    // Fail-closed pre-deploy verification: confirm Dokploy slot itself is pinned to the approved immutable image.
+    const expectedImageRef = `${request.expectedImageRepo.trim()}@${request.artifactDigest}`;
+    const appUrl = this.buildEndpoint('/api/application.one');
+    appUrl.searchParams.set('applicationId', request.applicationId);
+    let appRes: Response;
+    try {
+      appRes = await fetch(appUrl, {
+        method: 'GET',
+        headers: { 'x-api-key': this.apiKey, Accept: 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_PRECHECK_FAILED',
+        errorSummary: 'Could not verify Dokploy application configuration before deploy trigger.',
+      };
+    }
+    if (!appRes.ok) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: `DOKPLOY_PRECHECK_HTTP_${appRes.status}`,
+        errorSummary: `Dokploy application.one precheck returned HTTP ${appRes.status}.`,
+      };
+    }
+    let appConfig: Record<string, unknown>;
+    try {
+      const raw = (await appRes.json()) as unknown;
+      if (!raw || typeof raw !== 'object') throw new Error('Expected JSON object');
+      appConfig = raw as Record<string, unknown>;
+    } catch {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_PRECHECK_INVALID',
+        errorSummary: 'Dokploy application.one returned invalid JSON.',
+      };
+    }
+    if (appConfig['autoDeploy'] !== false) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_AUTO_DEPLOY_ENABLED',
+        errorSummary: 'Refused dispatch: Dokploy application autoDeploy must be explicitly false (single-writer).',
+      };
+    }
+    if (appConfig['sourceType'] !== 'docker') {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_NON_DOCKER_SOURCE',
+        errorSummary: 'Refused dispatch: Dokploy application sourceType must be "docker" for digest-pinned deploys.',
+      };
+    }
+    if (appConfig['dockerImage'] !== expectedImageRef) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_IMMUTABLE_IMAGE_MISMATCH',
+        errorSummary: `Refused dispatch: Dokploy slot dockerImage does not match approved immutable reference ${expectedImageRef}.`,
+      };
+    }
+
     const marker = `launchpad:${request.correlationId}`;
     let res: Response;
     try {
@@ -130,7 +219,7 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
         body: JSON.stringify({
           applicationId: request.applicationId,
           title: marker,
-          description: `${marker} service=${request.serviceId} env=${request.environment} sha=${request.commitSha}${request.artifactDigest ? ` digest=${request.artifactDigest}` : ''}`,
+          description: `${marker} service=${request.serviceId} env=${request.environment} sha=${request.commitSha} digest=${request.artifactDigest}`,
         }),
         redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),

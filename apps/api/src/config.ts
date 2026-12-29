@@ -5,7 +5,12 @@ import { IdentityProviderModeSchema } from '@lscs-launchpad/shared';
 const LEGACY_CORE_V1_HOST = 'core.api.dlsu-lscs.org';
 
 const SERVICE_ID_RE = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
+const IMAGE_REPO_RE = /^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(\/[a-z0-9]+([._-][a-z0-9]+)*)+$/;
 const StringMapSchema = z.record(z.string().regex(SERVICE_ID_RE), z.string().min(1).max(128));
+const ImageRepoMapSchema = z.record(
+  z.string().regex(SERVICE_ID_RE),
+  z.string().regex(IMAGE_REPO_RE, 'Expected registry/repository path without tag or digest.')
+);
 const TeamMapSchema = z.record(z.string().min(1).max(64), z.array(z.string().regex(SERVICE_ID_RE)).min(1));
 
 function parseJsonEnv<T>(name: string, raw: string | undefined, schema: z.ZodType<T>, fallback: T): T {
@@ -48,6 +53,7 @@ const RawEnvSchema = z.object({
   DOKPLOY_API_URL: z.string().url().optional(),
   DOKPLOY_API_KEY: z.string().min(1).optional(),
   DOKPLOY_SERVICE_APP_MAP: z.string().optional(),
+  DOKPLOY_IMAGE_REPO_MAP: z.string().optional(),
   REQUIRE_ARTIFACT_DIGEST: z.enum(['true', 'false']).optional(),
   BETTER_AUTH_SECRET: z.string().min(32, 'BETTER_AUTH_SECRET must be at least 32 characters.').optional(),
   BETTER_AUTH_URL: z.string().url().optional(),
@@ -75,6 +81,7 @@ export type AppConfig = {
   dokployApiUrl: string | null;
   dokployApiKey: string | null;
   dokployAppMap: Readonly<Record<string, string>>;
+  dokployImageRepoMap: Readonly<Record<string, string>>;
   requireArtifactDigest: boolean;
   betterAuthSecret: string;
   betterAuthUrl: string;
@@ -108,6 +115,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     DOKPLOY_API_URL: cleanEmpty(env['DOKPLOY_API_URL']),
     DOKPLOY_API_KEY: cleanEmpty(env['DOKPLOY_API_KEY']),
     DOKPLOY_SERVICE_APP_MAP: cleanEmpty(env['DOKPLOY_SERVICE_APP_MAP']),
+    DOKPLOY_IMAGE_REPO_MAP: cleanEmpty(env['DOKPLOY_IMAGE_REPO_MAP']),
     REQUIRE_ARTIFACT_DIGEST: cleanEmpty(env['REQUIRE_ARTIFACT_DIGEST']),
     BETTER_AUTH_SECRET: cleanEmpty(env['BETTER_AUTH_SECRET']),
     BETTER_AUTH_URL: cleanEmpty(env['BETTER_AUTH_URL']),
@@ -147,6 +155,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
   if (data.NODE_ENV === 'production' && !data.ALLOWED_ORIGIN) {
     throw new Error('Invalid configuration: ALLOWED_ORIGIN is required when NODE_ENV=production.');
+  }
+
+  if (data.NODE_ENV === 'production' && new URL(data.ALLOWED_ORIGIN!).protocol !== 'https:') {
+    throw new Error('Invalid configuration: ALLOWED_ORIGIN must use https:// when NODE_ENV=production.');
   }
 
   if (data.NODE_ENV === 'production' && !data.BETTER_AUTH_SECRET) {
@@ -200,6 +212,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
   const coreV3TeamMap = parseJsonEnv('CORE_V3_TEAM_MAP', data.CORE_V3_TEAM_MAP, TeamMapSchema, {});
   const dokployAppMap = parseJsonEnv('DOKPLOY_SERVICE_APP_MAP', data.DOKPLOY_SERVICE_APP_MAP, StringMapSchema, {});
+  const dokployImageRepoMap = parseJsonEnv('DOKPLOY_IMAGE_REPO_MAP', data.DOKPLOY_IMAGE_REPO_MAP, ImageRepoMapSchema, {});
 
   if (data.EXECUTOR_MODE === 'dokploy') {
     if (!data.DOKPLOY_API_URL) {
@@ -219,6 +232,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     if (Object.keys(dokployAppMap).length === 0) {
       throw new Error(
         'Invalid configuration: DOKPLOY_SERVICE_APP_MAP must map at least one serviceId to a Dokploy applicationId when EXECUTOR_MODE=dokploy.'
+      );
+    }
+    if (Object.keys(dokployImageRepoMap).length === 0) {
+      throw new Error(
+        'Invalid configuration: DOKPLOY_IMAGE_REPO_MAP must map at least one serviceId to an immutable OCI image repository when EXECUTOR_MODE=dokploy.'
       );
     }
   }
@@ -248,6 +266,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     dokployApiUrl: data.DOKPLOY_API_URL ? data.DOKPLOY_API_URL.replace(/\/+$/, '') : null,
     dokployApiKey: data.DOKPLOY_API_KEY ?? null,
     dokployAppMap,
+    dokployImageRepoMap,
     requireArtifactDigest,
     // Nonproduction ephemeral CSPRNG secret when unset — never hardcoded.
     betterAuthSecret:

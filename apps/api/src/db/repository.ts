@@ -97,6 +97,7 @@ export interface LaunchpadRepository {
   beginDispatch(
     intentId: string,
     correlationId: string,
+    executorMode: 'fixture' | 'dokploy',
     actor: IdentityPrincipal,
     requestId: string
   ): Promise<DeploymentIntent>;
@@ -537,6 +538,7 @@ export class PostgresLaunchpadRepository implements LaunchpadRepository {
   async beginDispatch(
     intentId: string,
     correlationId: string,
+    executorMode: 'fixture' | 'dokploy',
     actor: IdentityPrincipal,
     requestId: string
   ): Promise<DeploymentIntent> {
@@ -579,13 +581,26 @@ export class PostgresLaunchpadRepository implements LaunchpadRepository {
 
       if (!updated) throw new AppError(409, 'INVALID_STATE_TRANSITION', 'Intent was concurrently dispatched.');
 
+      // Crash-recovery invariant: persist durable in-flight execution row BEFORE calling external executor.
+      await tx.insert(schema.deploymentExecutions).values({
+        intentId: updated.id,
+        correlationId,
+        externalDeploymentId: null,
+        executorMode,
+        outcome: 'unknown_reconcile',
+        errorCode: 'DISPATCH_IN_FLIGHT',
+        errorSummary: 'Dispatch in flight; reconcile via correlationId if process restarts before completion.',
+        createdAt: now,
+        updatedAt: now,
+      });
+
       await tx.insert(schema.auditEvents).values({
         intentId: updated.id,
         eventType: 'intent.dispatch_started',
         actorId: actor.id,
         actorEmail: actor.email,
         requestId,
-        metadata: { correlationId },
+        metadata: { correlationId, executorMode },
       });
 
       return mapIntentRow(updated);
@@ -604,20 +619,37 @@ export class PostgresLaunchpadRepository implements LaunchpadRepository {
 
     return this.db.transaction(async (tx) => {
       const now = new Date();
-      const [execution] = await tx
-        .insert(schema.deploymentExecutions)
-        .values({
-          intentId: input.intentId,
-          correlationId: input.correlationId,
+      const [updatedExec] = await tx
+        .update(schema.deploymentExecutions)
+        .set({
           externalDeploymentId: input.externalDeploymentId,
           executorMode: input.executorMode,
           outcome: input.outcome,
           errorCode: input.errorCode,
           errorSummary: input.errorSummary,
-          createdAt: now,
           updatedAt: now,
         })
+        .where(eq(schema.deploymentExecutions.correlationId, input.correlationId))
         .returning();
+
+      let execution = updatedExec;
+      if (!execution) {
+        const [inserted] = await tx
+          .insert(schema.deploymentExecutions)
+          .values({
+            intentId: input.intentId,
+            correlationId: input.correlationId,
+            externalDeploymentId: input.externalDeploymentId,
+            executorMode: input.executorMode,
+            outcome: input.outcome,
+            errorCode: input.errorCode,
+            errorSummary: input.errorSummary,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning();
+        execution = inserted;
+      }
 
       if (!execution) throw new AppError(500, 'INTERNAL_ERROR', 'Failed to record deployment execution.');
 
@@ -660,13 +692,6 @@ export class PostgresLaunchpadRepository implements LaunchpadRepository {
         .where(eq(schema.deploymentIntents.id, input.intentId));
 
       if (!current) throw new AppError(404, 'NOT_FOUND', 'Deployment intent not found.');
-      if (current.status !== 'unknown_reconcile') {
-        throw new AppError(
-          409,
-          'INVALID_STATE_TRANSITION',
-          `Only intents in "unknown_reconcile" status can be reconciled (current: "${current.status}").`
-        );
-      }
 
       const now = new Date();
       const [latestExec] = await tx
@@ -675,6 +700,16 @@ export class PostgresLaunchpadRepository implements LaunchpadRepository {
         .where(eq(schema.deploymentExecutions.intentId, input.intentId))
         .orderBy(desc(schema.deploymentExecutions.createdAt))
         .limit(1);
+
+      const canRecoverInFlight =
+        current.status === 'dispatching' && latestExec?.outcome === 'unknown_reconcile';
+      if (current.status !== 'unknown_reconcile' && !canRecoverInFlight) {
+        throw new AppError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          `Only intents in "unknown_reconcile" status (or in-flight crash recovery) can be reconciled (current: "${current.status}").`
+        );
+      }
 
       let updatedExec: typeof schema.deploymentExecutions.$inferSelect | null = null;
       if (latestExec) {
@@ -698,7 +733,7 @@ export class PostgresLaunchpadRepository implements LaunchpadRepository {
         .where(
           and(
             eq(schema.deploymentIntents.id, input.intentId),
-            eq(schema.deploymentIntents.status, 'unknown_reconcile')
+            eq(schema.deploymentIntents.status, current.status)
           )
         )
         .returning();
@@ -1045,6 +1080,7 @@ export class InMemoryLaunchpadRepository implements LaunchpadRepository {
   async beginDispatch(
     intentId: string,
     correlationId: string,
+    executorMode: 'fixture' | 'dokploy',
     actor: IdentityPrincipal,
     requestId: string
   ): Promise<DeploymentIntent> {
@@ -1071,6 +1107,20 @@ export class InMemoryLaunchpadRepository implements LaunchpadRepository {
     const now = new Date().toISOString();
     const updated: DeploymentIntent = { ...current, status: 'dispatching', updatedAt: now };
     this.intents.set(updated.id, updated);
+    this.executions.push({
+      id: randomUUID(),
+      intentId: updated.id,
+      correlationId,
+      externalDeploymentId: null,
+      executorMode,
+      outcome: 'unknown_reconcile',
+      errorCode: 'DISPATCH_IN_FLIGHT',
+      errorSummary: 'Dispatch in flight; reconcile via correlationId if process restarts before completion.',
+      reconciledAt: null,
+      reconciliationNote: null,
+      createdAt: now,
+      updatedAt: now,
+    });
     this.audits.push({
       id: randomUUID(),
       intentId: updated.id,
@@ -1078,7 +1128,7 @@ export class InMemoryLaunchpadRepository implements LaunchpadRepository {
       actorId: actor.id,
       actorEmail: actor.email,
       requestId,
-      metadata: { correlationId },
+      metadata: { correlationId, executorMode },
       createdAt: now,
     });
     return updated;
@@ -1097,21 +1147,34 @@ export class InMemoryLaunchpadRepository implements LaunchpadRepository {
           ? 'failed'
           : 'unknown_reconcile';
 
-    const execution: DeploymentExecution = {
-      id: randomUUID(),
-      intentId: input.intentId,
-      correlationId: input.correlationId,
-      externalDeploymentId: input.externalDeploymentId,
-      executorMode: input.executorMode,
-      outcome: input.outcome,
-      errorCode: input.errorCode,
-      errorSummary: input.errorSummary,
-      reconciledAt: null,
-      reconciliationNote: null,
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.executions.push(execution);
+    const existingIdx = this.executions.findIndex((e) => e.correlationId === input.correlationId);
+    const execution: DeploymentExecution =
+      existingIdx >= 0
+        ? {
+            ...this.executions[existingIdx]!,
+            externalDeploymentId: input.externalDeploymentId,
+            executorMode: input.executorMode,
+            outcome: input.outcome,
+            errorCode: input.errorCode,
+            errorSummary: input.errorSummary,
+            updatedAt: now,
+          }
+        : {
+            id: randomUUID(),
+            intentId: input.intentId,
+            correlationId: input.correlationId,
+            externalDeploymentId: input.externalDeploymentId,
+            executorMode: input.executorMode,
+            outcome: input.outcome,
+            errorCode: input.errorCode,
+            errorSummary: input.errorSummary,
+            reconciledAt: null,
+            reconciliationNote: null,
+            createdAt: now,
+            updatedAt: now,
+          };
+    if (existingIdx >= 0) this.executions[existingIdx] = execution;
+    else this.executions.push(execution);
 
     const updated: DeploymentIntent = { ...current, status: nextStatus, updatedAt: now };
     this.intents.set(updated.id, updated);
@@ -1138,18 +1201,20 @@ export class InMemoryLaunchpadRepository implements LaunchpadRepository {
   ): Promise<{ intent: DeploymentIntent; execution: DeploymentExecution | null }> {
     const current = this.intents.get(input.intentId);
     if (!current) throw new AppError(404, 'NOT_FOUND', 'Deployment intent not found.');
-    if (current.status !== 'unknown_reconcile') {
-      throw new AppError(
-        409,
-        'INVALID_STATE_TRANSITION',
-        `Only intents in "unknown_reconcile" status can be reconciled (current: "${current.status}").`
-      );
-    }
 
     const now = new Date().toISOString();
     const execs = this.executions
       .filter((e) => e.intentId === input.intentId)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const canRecoverInFlight =
+      current.status === 'dispatching' && execs[0]?.outcome === 'unknown_reconcile';
+    if (current.status !== 'unknown_reconcile' && !canRecoverInFlight) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `Only intents in "unknown_reconcile" status (or in-flight crash recovery) can be reconciled (current: "${current.status}").`
+      );
+    }
     let updatedExec: DeploymentExecution | null = null;
     if (execs[0]) {
       const idx = this.executions.indexOf(execs[0]);

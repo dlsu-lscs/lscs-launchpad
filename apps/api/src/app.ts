@@ -426,7 +426,8 @@ export function createApp(deps: AppDependencies) {
       if (!service) throw new AppError(404, 'NOT_FOUND', 'Service not found.');
       assertCanReadTeamResource(actor, service.ownerTeam);
       const targetMapped =
-        executor.mode === 'fixture' || Boolean(deps.config.dokployAppMap[service.id]);
+        executor.mode === 'fixture' ||
+        Boolean(deps.config.dokployAppMap[service.id] && deps.config.dokployImageRepoMap[service.id]);
       res.status(200).json({ service, targetMapped });
     } catch (err) {
       next(err);
@@ -461,7 +462,8 @@ export function createApp(deps: AppDependencies) {
       if (!service) throw new AppError(404, 'NOT_FOUND', 'Service for intent not found.');
       assertCanReadTeamResource(actor, service.ownerTeam);
       const targetMapped =
-        executor.mode === 'fixture' || Boolean(deps.config.dokployAppMap[service.id]);
+        executor.mode === 'fixture' ||
+        Boolean(deps.config.dokployAppMap[service.id] && deps.config.dokployImageRepoMap[service.id]);
       res.status(200).json({ ...bundle, service, targetMapped });
     } catch (err) {
       next(err);
@@ -643,15 +645,25 @@ export function createApp(deps: AppDependencies) {
         }
 
         const applicationId = resolveExecutorApplicationId(service.id);
+        const expectedImageRepo =
+          executor.mode === 'dokploy' ? deps.config.dokployImageRepoMap[service.id] ?? null : null;
+        if (executor.mode === 'dokploy' && !expectedImageRepo) {
+          throw new AppError(
+            503,
+            'EXECUTOR_TARGET_UNMAPPED',
+            `Service "${service.id}" has no trusted OCI image repository mapping in DOKPLOY_IMAGE_REPO_MAP.`
+          );
+        }
 
         const correlationId = randomUUID();
-        await deps.repository.beginDispatch(intent.id, correlationId, actor, getRequestId(res));
+        await deps.repository.beginDispatch(intent.id, correlationId, executor.mode, actor, getRequestId(res));
 
         const result = await executor.dispatch({
           correlationId,
           serviceId: service.id,
           environment: service.environment,
           applicationId,
+          expectedImageRepo,
           commitSha: intent.commitSha,
           artifactDigest: intent.artifactDigest,
           ...(executor.mode === 'fixture' && deps.config.nodeEnv !== 'production' && parsed.data.simulateOutcome
@@ -755,6 +767,18 @@ export function createApp(deps: AppDependencies) {
         if (!service) throw new AppError(404, 'NOT_FOUND', 'Service not found.');
 
         assertCanDispatchOrReconcile(actor, service);
+
+        if (
+          executor.mode === 'dokploy' &&
+          parsed.data.resolution === 'confirmed_running' &&
+          !parsed.data.externalDeploymentId?.trim()
+        ) {
+          throw new AppError(
+            422,
+            'VALIDATION_ERROR',
+            'externalDeploymentId is required when confirming a running deployment in dokploy mode.'
+          );
+        }
 
         const result = await deps.repository.reconcileIntent({
           intentId: intent.id,
