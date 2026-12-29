@@ -19,6 +19,10 @@
   --font-sans: "Instrument Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --ease-prod: cubic-bezier(0.2, 0, 0.38, 0.9);
+  --ease-settle: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-micro: 120ms;
+  --dur-std: 180ms;
+  --dur-emphasis: 280ms;
   --sidebar-w: 248px;
   --sidebar-rail: 60px;
 
@@ -87,6 +91,127 @@ html[data-theme="dark"] {
   --danger-bg: rgba(239, 68, 68, 0.16);
   --shadow-sheet: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-overlay: 0 14px 36px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(242, 239, 231, 0.08);
+  --horizon-base: #0F1929;
+  --horizon-ink: #F5F3ED;
+  --horizon-muted: #C5CFDF;
+  --horizon-subtle: #B7C4D7;
+  --horizon-fallback: radial-gradient(75% 65% at 96% 100%, rgba(233, 185, 73, 0.32) 0%, rgba(61, 80, 105, 0.24) 38%, rgba(15, 25, 41, 0) 72%);
+  --horizon-toggle-bg: rgba(245, 243, 237, 0.07);
+  --horizon-toggle-border: rgba(245, 243, 237, 0.14);
+  --horizon-toggle-active-bg: rgba(245, 243, 237, 0.16);
+  --horizon-toggle-active-ink: #F5F3ED;
+  --horizon-toggle-ink: #C5CFDF;
+}
+
+:root {
+  --horizon-base: #F5F3ED;
+  --horizon-ink: #172B49;
+  --horizon-muted: #3A4B63;
+  --horizon-subtle: #4A5A70;
+  --horizon-fallback: radial-gradient(75% 65% at 96% 100%, rgba(217, 165, 52, 0.26) 0%, rgba(79, 102, 136, 0.16) 40%, rgba(245, 243, 237, 0) 72%);
+  --horizon-toggle-bg: rgba(23, 43, 73, 0.05);
+  --horizon-toggle-border: rgba(23, 43, 73, 0.16);
+  --horizon-toggle-active-bg: #FCFBF8;
+  --horizon-toggle-active-ink: #172B49;
+  --horizon-toggle-ink: #43536B;
+}
+
+::selection {
+  background: rgba(233, 185, 73, 0.32);
+  color: var(--ink);
+}
+
+a {
+  text-underline-offset: 3px;
+}
+
+/* Signal Horizon entry environment (authentication surface only) */
+.lp-horizon-surface {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background-color: var(--horizon-base);
+  background-image: var(--horizon-fallback);
+  color: var(--horizon-ink);
+}
+
+.lp-horizon-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+.lp-horizon-toggle {
+  background: var(--horizon-toggle-bg);
+  border: 1px solid var(--horizon-toggle-border);
+}
+
+.lp-horizon-toggle-btn {
+  color: var(--horizon-toggle-ink);
+  transition: background-color var(--dur-micro) var(--ease-prod), color var(--dur-micro) var(--ease-prod);
+}
+
+.lp-horizon-toggle-btn:hover {
+  color: var(--horizon-ink);
+}
+
+.lp-horizon-toggle-btn[aria-pressed="true"] {
+  background: var(--horizon-toggle-active-bg);
+  color: var(--horizon-toggle-active-ink);
+}
+
+/* Official Google Sign-In button adapted cleanly for Apollo Light and Dark */
+.lp-google-btn {
+  background: #FFFFFF;
+  color: #172B49;
+  border: 1px solid #667486;
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(23, 43, 73, 0.08);
+  transition:
+    background-color var(--dur-std) var(--ease-prod),
+    border-color var(--dur-std) var(--ease-prod),
+    transform var(--dur-micro) var(--ease-prod);
+}
+
+.lp-google-btn:hover:not(:disabled) {
+  background: #EDF2FA;
+  border-color: #172B49;
+}
+
+.lp-google-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.lp-google-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+}
+
+.lp-google-btn:disabled {
+  background: #F3F5F8;
+  color: #3A4B63;
+  cursor: wait;
+}
+
+html[data-theme="dark"] .lp-google-btn {
+  background: #FFFFFF;
+  color: #202124;
+  border-color: #DADCE0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
+html[data-theme="dark"] .lp-google-btn:hover:not(:disabled) {
+  background: #EDF2FA;
+  border-color: #FFFFFF;
+}
+
+html[data-theme="dark"] .lp-google-btn:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 4px;
 }
 
 html {

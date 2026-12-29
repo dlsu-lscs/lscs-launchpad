@@ -260,7 +260,7 @@ async function run() {
     await client.eval(`[...document.querySelectorAll('button')].find(b => b.innerText.includes('Test denied user')).click()`);
     await client.waitFor('document.querySelector("[role=alert]")', 10000, '403 alert');
     const deniedText = await client.eval('document.querySelector("[role=alert]").innerText');
-    assert.match(deniedText, /FORBIDDEN/i);
+    assert.match(deniedText, /access denied|forbidden|authorized/i);
     results.auth.coreMemberOnlyDenied = true;
 
     // 3. Sign in as Alice Requester -> genuine Better Auth PostgreSQL session cookie.
@@ -527,8 +527,8 @@ async function run() {
 
     // 15. Verify open-redirect defense & /sign-in?state=denied recovery.
     await client.navigate(`${WEB_URL}/sign-in?state=expired&next=//evil.example/phish`);
-    await client.waitFor('document.querySelector("[data-testid=safe-next-value]")', 10000, 'safe-next-value');
-    const safeNextText = await client.eval('document.querySelector("[data-testid=safe-next-value]").innerText.trim()');
+    await client.waitFor('document.querySelector("[data-safe-next]")', 10000, 'data-safe-next');
+    const safeNextText = await client.eval('document.querySelector("[data-safe-next]").getAttribute("data-safe-next")');
     assert.equal(safeNextText, '/services');
     results.openRedirect = { safeNextText };
 

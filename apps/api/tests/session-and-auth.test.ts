@@ -1,9 +1,13 @@
+import { APIError } from 'better-auth/api';
 import { describe, expect, it } from 'vitest';
 import { sanitizeReturnPath as sharedSanitize } from '@lscs-launchpad/shared';
 import { sanitizeReturnPath as webSanitize } from '../../web/src/lib/safe-next.ts';
 import { loadConfig } from '../src/config.ts';
-import { requireEligibleMember } from '../src/auth/better-auth.ts';
+import { createAuth, requireEligibleMember } from '../src/auth/better-auth.ts';
+import type { LaunchpadDb } from '../src/db/pool.ts';
 import { FixtureIdentityProvider } from '../src/identity/fixture-provider.ts';
+import { IdentityUnavailableError } from '../src/identity/port.ts';
+import type { IdentityPort } from '../src/identity/port.ts';
 
 describe('Better Auth configuration, eligibility guard, and open-redirect defense', () => {
   it('enforces strict OWASP open-redirect filtering with exact shared/web parity', () => {
@@ -101,29 +105,66 @@ describe('Better Auth configuration, eligibility guard, and open-redirect defens
     ).toThrow(/both be set or both omitted/);
   });
 
-  it('enforces default-deny eligibility in Better Auth user creation hook', async () => {
+  it('enforces default-deny eligibility in Better Auth user creation hook with redirectable error codes', async () => {
     const identity = new FixtureIdentityProvider();
 
-    await expect(
-      requireEligibleMember(identity, { email: 'alice.requester@dlsu.edu.ph', emailVerified: false })
-    ).rejects.toThrow(/not_a_member/);
-
-    await expect(
-      requireEligibleMember(identity, { email: 'outsider@gmail.com', emailVerified: true })
-    ).rejects.toThrow(/not_a_member/);
-
-    await expect(
-      requireEligibleMember(identity, { email: 'unknown@dlsu.edu.ph', emailVerified: true })
-    ).rejects.toThrow(/not_a_member/);
-
-    // Core member without any Launchpad role MUST be denied.
-    await expect(
-      requireEligibleMember(identity, { email: 'member.only@dlsu.edu.ph', emailVerified: true })
-    ).rejects.toThrow(/not_a_member/);
+    const denialCases = [
+      { email: 'alice.requester@dlsu.edu.ph', emailVerified: false },
+      { email: 'outsider@gmail.com', emailVerified: true },
+      { email: 'unknown@dlsu.edu.ph', emailVerified: true },
+      // Core member without any Launchpad role MUST be denied identically (no enumeration).
+      { email: 'member.only@dlsu.edu.ph', emailVerified: true },
+    ];
+    for (const user of denialCases) {
+      let caught: unknown;
+      try {
+        await requireEligibleMember(identity, user);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(APIError);
+      expect((caught as APIError).body?.code).toBe('not_a_member');
+      expect((caught as APIError).body?.message).toBe('not_a_member');
+    }
 
     // Eligible Launchpad officer passes.
     await expect(
       requireEligibleMember(identity, { email: 'alice.requester@dlsu.edu.ph', emailVerified: true })
     ).resolves.toBeUndefined();
+  });
+
+  it('maps IdentityUnavailableError to a 503 redirectable error code', async () => {
+    const failingIdentity: IdentityPort = {
+      mode: 'core-v3',
+      lookupByEmail: async () => {
+        throw new IdentityUnavailableError('Core v3 unreachable');
+      },
+      checkHealth: async () => ({ ok: false, provider: 'core-v3', reason: 'down' }),
+    };
+
+    let caught: unknown;
+    try {
+      await requireEligibleMember(failingIdentity, {
+        email: 'alice.requester@dlsu.edu.ph',
+        emailVerified: true,
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(APIError);
+    expect((caught as APIError).statusCode).toBe(503);
+    expect((caught as APIError).body?.code).toBe('identity_unavailable');
+  });
+
+  it('configures Better Auth onAPIError.errorURL to the frontend /sign-in page', () => {
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      ALLOWED_ORIGIN: 'https://launchpad.dev.app.dlsu-lscs.org',
+      BETTER_AUTH_SECRET: 'test-secret-with-at-least-32-characters!!',
+      BETTER_AUTH_URL: 'https://launchpad.dev.api.dlsu-lscs.org',
+      IDENTITY_PROVIDER: 'fixture',
+    });
+    const auth = createAuth(config, {} as LaunchpadDb, new FixtureIdentityProvider());
+    expect(auth.options.onAPIError?.errorURL).toBe('https://launchpad.dev.app.dlsu-lscs.org/sign-in');
   });
 });

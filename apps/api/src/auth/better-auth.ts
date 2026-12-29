@@ -6,6 +6,7 @@ import type { IncomingHttpHeaders } from 'node:http';
 import type { AppConfig } from '../config.ts';
 import type { LaunchpadDb } from '../db/pool.ts';
 import * as schema from '../db/schema.ts';
+import { IdentityUnavailableError } from '../identity/port.ts';
 import type { IdentityPort } from '../identity/port.ts';
 import { assertLaunchpadAccess } from './authorize.ts';
 
@@ -23,16 +24,27 @@ export async function requireEligibleMember(
 ): Promise<void> {
   const email = user.email.trim().toLowerCase();
   if (!user.emailVerified || !email.endsWith('@dlsu.edu.ph')) {
-    throw new APIError('FORBIDDEN', { message: 'not_a_member' });
+    throw new APIError('FORBIDDEN', { code: 'not_a_member', message: 'not_a_member' });
   }
-  const principal = await identity.lookupByEmail(email, { fresh: true });
+  let principal;
+  try {
+    principal = await identity.lookupByEmail(email, { fresh: true });
+  } catch (err) {
+    if (err instanceof IdentityUnavailableError) {
+      throw new APIError('SERVICE_UNAVAILABLE', {
+        code: 'identity_unavailable',
+        message: 'identity_unavailable',
+      });
+    }
+    throw err;
+  }
   if (!principal) {
-    throw new APIError('FORBIDDEN', { message: 'not_a_member' });
+    throw new APIError('FORBIDDEN', { code: 'not_a_member', message: 'not_a_member' });
   }
   try {
     assertLaunchpadAccess(principal);
   } catch {
-    throw new APIError('FORBIDDEN', { message: 'not_a_member' });
+    throw new APIError('FORBIDDEN', { code: 'not_a_member', message: 'not_a_member' });
   }
 }
 
@@ -45,6 +57,9 @@ export function createAuth(config: AppConfig, db: LaunchpadDb, identity: Identit
     basePath: '/api/auth',
     secret: config.betterAuthSecret,
     trustedOrigins: config.allowedOrigin ? [config.allowedOrigin] : [],
+    ...(config.allowedOrigin
+      ? { onAPIError: { errorURL: `${config.allowedOrigin}/sign-in` } }
+      : {}),
     database: drizzleAdapter(db, { provider: 'pg', schema, transaction: true }),
     ...(googleConfigured
       ? {
