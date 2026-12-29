@@ -31,11 +31,12 @@ gh attestation verify oci://ghcr.io/dlsu-lscs/launchpad-api@sha256:<digest> \
 
 ## Reference Pilot Artifact Plan (`reference-api-dev`)
 
-No `reference-api` source application exists in this repository. Before executing live dispatch tests (`T07`), supply a separate disposable pilot target `reference-api-dev` following the same immutable provenance contract:
-1. Build off-VPS on GitHub Actions with `org.opencontainers.image.revision` set to the reviewed source commit SHA.
-2. Scan with pinned Trivy (`CRITICAL,HIGH`, exit non-zero on fixable vulnerabilities) and archive a CycloneDX SBOM.
-3. Publish to its dedicated GHCR repository (e.g. `ghcr.io/dlsu-lscs/<reference-repo>`) with an immutable `@sha256:` digest.
-4. Register the repository path (without tag/digest) in Launchpad's `DOKPLOY_IMAGE_REPO_MAP` and keep `REQUIRE_ARTIFACT_DIGEST=true`.
+The minimal zero-dependency pilot target lives at [`services/reference-api/`](../services/reference-api/) and is built, smoke-tested, Trivy-scanned, SBOM-archived, attested, and published on `push` to `dev` by `.github/workflows/reference-api.yml`:
+1. Bakes the 40-character `BUILD_REVISION` commit SHA read-only into `/app/build-info.json` (`0444`, `root:root`) and sets `org.opencontainers.image.revision`.
+2. Smoke-tests the non-root container (`USER node`) against `GET /readyz` verifying `ready === true`, `service`, and baked `revision`.
+3. Scans with pinned Trivy (`CRITICAL,HIGH`, `ignore-unfixed: true`, `exit-code: "1"`) and uploads `sbom-reference-api.cdx.json` (`30`-day retention).
+4. Publishes the exact scanned image to `ghcr.io/dlsu-lscs/launchpad-reference-api` with immutable `@sha256:` digest, Sigstore build provenance attestation, and `reference-api-release-manifest.json` (`90`-day retention).
+5. Register `ghcr.io/dlsu-lscs/launchpad-reference-api` (without tag/digest) in Launchpad's `DOKPLOY_IMAGE_REPO_MAP` and keep `REQUIRE_ARTIFACT_DIGEST=true`.
 
 ## Build-Time Web Configuration
 
