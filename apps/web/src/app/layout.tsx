@@ -5,7 +5,7 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: 'LSCS Launchpad — From idea to deployment',
-  description: 'Internal developer platform for the LSCS Technology Division (nonproduction build).',
+  description: 'Internal developer platform for the LSCS Technology Division — from idea to deployment.',
   icons: { icon: '/favicon.svg' },
 };
 

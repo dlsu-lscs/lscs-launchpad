@@ -87,6 +87,161 @@ html[data-theme="dark"] {
   --danger-bg: rgba(239, 68, 68, 0.16);
   --shadow-sheet: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-overlay: 0 14px 36px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(242, 239, 231, 0.08);
+  --auth-stage-bg: #0B1424;
+  --auth-stage-line: rgba(242, 239, 231, 0.11);
+  --auth-grid-line: rgba(242, 239, 231, 0.038);
+}
+
+:root {
+  --auth-stage-bg: #172B49;
+  --auth-stage-line: rgba(245, 243, 237, 0.13);
+  --auth-grid-line: rgba(245, 243, 237, 0.045);
+}
+
+::selection {
+  background: rgba(233, 185, 73, 0.32);
+  color: var(--ink);
+}
+
+a {
+  text-underline-offset: 3px;
+}
+
+.lp-auth-stage {
+  background-color: var(--auth-stage-bg);
+  background-image:
+    linear-gradient(to right, var(--auth-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--auth-grid-line) 1px, transparent 1px);
+  background-size: 48px 48px;
+  color: #F5F3ED;
+  border-color: var(--auth-stage-line);
+}
+
+.lp-auth-stage :is(a, button):focus-visible {
+  outline: 2px solid var(--focus-on-dark);
+  outline-offset: 2px;
+}
+
+.lp-stage-btn {
+  min-height: 56px;
+  padding: 10px 10px 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 243, 237, 0.12);
+  border-top: 2px solid rgba(203, 215, 232, 0.22);
+  background: rgba(245, 243, 237, 0.02);
+  color: #CBD7E8;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--ease-prod),
+    border-color 150ms var(--ease-prod),
+    color 150ms var(--ease-prod);
+}
+
+.lp-stage-btn:hover {
+  background: rgba(245, 243, 237, 0.07);
+  color: #F5F3ED;
+}
+
+.lp-stage-btn-reached {
+  border-top-color: rgba(233, 185, 73, 0.65);
+  color: #E8EEF6;
+}
+
+.lp-stage-btn-active {
+  background: rgba(233, 185, 73, 0.11);
+  border-color: rgba(233, 185, 73, 0.34);
+  border-top-color: #E9B949;
+  color: #F5F3ED;
+}
+
+.lp-stage-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--sheet);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-prod),
+    border-color 140ms var(--ease-prod),
+    color 140ms var(--ease-prod);
+}
+
+.lp-stage-pill:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.lp-stage-pill-active {
+  background: var(--sidebar-bg);
+  border-color: var(--sidebar-bg);
+  color: var(--sidebar-ink);
+  font-weight: 600;
+}
+
+html[data-theme="dark"] .lp-stage-pill-active {
+  background: rgba(233, 185, 73, 0.16);
+  border-color: rgba(233, 185, 73, 0.55);
+  color: #F2EFE7;
+}
+
+.lp-path-seg {
+  transition: stroke-dashoffset 240ms var(--ease-prod), opacity 180ms var(--ease-prod);
+}
+
+.lp-path-node {
+  transition: fill 180ms var(--ease-prod), stroke 180ms var(--ease-prod);
+}
+
+/* Official Google Sign-In visual treatment adapted cleanly to Apollo Light/Dark */
+.lp-google-btn {
+  background: #FFFFFF;
+  color: #172B49;
+  border: 1px solid #667486;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(23, 43, 73, 0.08);
+  transition:
+    background-color 150ms var(--ease-prod),
+    border-color 150ms var(--ease-prod),
+    box-shadow 150ms var(--ease-prod),
+    transform 100ms var(--ease-prod);
+}
+
+.lp-google-btn:hover:not(:disabled) {
+  background: #F8F7F4;
+  border-color: #172B49;
+  box-shadow: 0 2px 6px rgba(23, 43, 73, 0.12);
+}
+
+.lp-google-btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+  box-shadow: 0 1px 2px rgba(23, 43, 73, 0.08);
+}
+
+.lp-google-btn:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+html[data-theme="dark"] .lp-google-btn {
+  background: #1C2B42;
+  color: #F2EFE7;
+  border-color: #8E9DB5;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="dark"] .lp-google-btn:hover:not(:disabled) {
+  background: #243652;
+  border-color: #F2EFE7;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
 html {

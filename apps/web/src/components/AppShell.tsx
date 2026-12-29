@@ -62,10 +62,24 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
       .then((sess) => {
         if (!active) return;
         if (!sess.authenticated || !sess.principal) {
-          const next = encodeURIComponent(window.location.pathname || '/services');
-          window.location.replace(`/sign-in?state=expired&next=${next}`);
+          let hadSession = false;
+          try {
+            hadSession = sessionStorage.getItem('lp-had-session') === '1';
+            sessionStorage.removeItem('lp-had-session');
+          } catch {}
+          const currentPath = window.location.pathname || '/services';
+          if (hadSession) {
+            window.location.replace(`/sign-in?state=expired&next=${encodeURIComponent(currentPath)}`);
+          } else if (currentPath !== '/services' && currentPath !== '/') {
+            window.location.replace(`/sign-in?next=${encodeURIComponent(currentPath)}`);
+          } else {
+            window.location.replace('/sign-in');
+          }
           return;
         }
+        try {
+          sessionStorage.setItem('lp-had-session', '1');
+        } catch {}
         setPrincipal(sess.principal);
         setSessionMode(sess.mode);
         setExecutorMode(sess.executorMode ?? 'fixture');
@@ -165,6 +179,9 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
     setSigningOut(true);
     try {
       await logoutSession();
+      try {
+        sessionStorage.removeItem('lp-had-session');
+      } catch {}
       window.location.assign('/sign-in');
     } catch (err) {
       setSigningOut(false);

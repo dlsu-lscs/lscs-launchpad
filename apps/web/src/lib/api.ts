@@ -200,12 +200,19 @@ export async function createFixtureSession(email: string): Promise<SessionState>
   });
 }
 
-export async function startGoogleSignIn(callbackURL: string): Promise<{ url?: string }> {
+export async function startGoogleSignIn(
+  callbackURL: string,
+  errorCallbackURL?: string
+): Promise<{ url?: string }> {
   const res = await fetch(`${API_BASE}/api/auth/sign-in/social`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({ provider: 'google', callbackURL }),
+    body: JSON.stringify({
+      provider: 'google',
+      callbackURL,
+      ...(errorCallbackURL ? { errorCallbackURL } : {}),
+    }),
   });
   const json = (await res.json().catch(() => ({}))) as { url?: string; message?: string };
   if (!res.ok) {
