@@ -1,0 +1,229 @@
+name: Reference API Pilot
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - services/reference-api/**
+      - .github/workflows/reference-api.yml
+  push:
+    branches: [dev]
+    paths:
+      - services/reference-api/**
+      - .github/workflows/reference-api.yml
+
+permissions: {}
+
+concurrency:
+  group: ref-api-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Reference API tests, smoke check, Trivy & SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      BUILD_SHA: ${{ github.sha }}
+      REPO_URL: https://github.com/${{ github.repository }}
+      SERVICE_ID: reference-api-dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Run zero-dependency unit tests
+        run: node --test services/reference-api/server.test.mjs
+      - name: Build reference API image (immutable BUILD_REVISION & OCI labels)
+        run: |
+          set -euo pipefail
+          build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          docker build \
+            --build-arg "BUILD_REVISION=${BUILD_SHA}" \
+            --build-arg "SERVICE_ID=${SERVICE_ID}" \
+            --build-arg "BUILD_TIME=${build_time}" \
+            --label "org.opencontainers.image.title=lscs-launchpad-reference-api" \
+            --label "org.opencontainers.image.source=${REPO_URL}" \
+            --label "org.opencontainers.image.revision=${BUILD_SHA}" \
+            --label "org.opencontainers.image.created=${build_time}" \
+            -f services/reference-api/Dockerfile \
+            -t lscs-launchpad-reference-api:ci \
+            services/reference-api
+      - name: Smoke-test non-root container readiness & revision identity
+        run: |
+          set -euo pipefail
+          cid="$(docker run -d --rm -p 127.0.0.1:18080:8080 -e APP_ENV=development -e PORT=8080 lscs-launchpad-reference-api:ci)"
+          trap 'docker stop "${cid}" >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18080/readyz >/tmp/readyz.json 2>/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          cat /tmp/readyz.json
+          jq -e --arg svc "${SERVICE_ID}" --arg rev "${BUILD_SHA}" \
+            '.ready == true and .service == $svc and .revision == $rev' /tmp/readyz.json
+          user="$(docker exec "${cid}" id -u)"
+          test "${user}" != "0"
+      - name: Scan reference API image with Trivy (CRITICAL/HIGH, ignore unfixed)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: lscs-launchpad-reference-api:ci
+          format: table
+          scanners: vuln
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+      - name: Generate CycloneDX SBOM for reference API image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: lscs-launchpad-reference-api:ci
+          format: cyclonedx
+          output: sbom-reference-api.cdx.json
+          exit-code: "0"
+      - name: Upload reference API SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-reference-api-${{ github.sha }}
+          path: sbom-reference-api.cdx.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Export scanned reference API image for trusted dev branch publish
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        run: |
+          set -euo pipefail
+          mkdir -p scanned-reference-api
+          docker image inspect --format '{{.Id}}' lscs-launchpad-reference-api:ci > scanned-reference-api/image-id.txt
+          docker save -o scanned-reference-api/lscs-launchpad-reference-api.tar lscs-launchpad-reference-api:ci
+      - name: Upload scanned reference API image tarball
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scanned-reference-api-${{ github.sha }}
+          path: |
+            scanned-reference-api/*.tar
+            scanned-reference-api/*.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish scanned reference API image, attest provenance & manifest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    needs: [verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE_REPO: ghcr.io/dlsu-lscs/launchpad-reference-api
+      SERVICE_ID: reference-api-dev
+      COMMIT_SHA: ${{ github.sha }}
+      BRANCH_NAME: ${{ github.ref_name }}
+      CI_RUN_ID: ${{ github.run_id }}
+      CI_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      GITHUB_REPO: ${{ github.repository }}
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Download scanned reference API image tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scanned-reference-api-${{ github.sha }}
+          path: scanned-reference-api
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Load and push exact scanned reference API image (no rebuild, no latest)
+        id: push
+        run: |
+          set -euo pipefail
+          short_sha="$(printf '%s' "${COMMIT_SHA}" | cut -c1-12)"
+          branch_tag="${BRANCH_NAME}-${short_sha}"
+          sha_tag="sha-${COMMIT_SHA}"
+
+          expected_id="$(cat scanned-reference-api/image-id.txt)"
+          test -n "${expected_id}"
+
+          docker load -i scanned-reference-api/lscs-launchpad-reference-api.tar
+          loaded_id="$(docker image inspect --format '{{.Id}}' lscs-launchpad-reference-api:ci)"
+          test "${loaded_id}" = "${expected_id}"
+
+          docker tag lscs-launchpad-reference-api:ci "${IMAGE_REPO}:${branch_tag}"
+          docker tag lscs-launchpad-reference-api:ci "${IMAGE_REPO}:${sha_tag}"
+          docker push "${IMAGE_REPO}:${branch_tag}"
+          docker push "${IMAGE_REPO}:${sha_tag}"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE_REPO}:${sha_tag}" | awk -F'@' '{print $2}')"
+
+          [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "image_id=${loaded_id}" >> "${GITHUB_OUTPUT}"
+          echo "branch_tag=${branch_tag}" >> "${GITHUB_OUTPUT}"
+          echo "sha_tag=${sha_tag}" >> "${GITHUB_OUTPUT}"
+      - name: Attest build provenance for reference API image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/dlsu-lscs/launchpad-reference-api
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Generate reference API release manifest
+        env:
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+          IMAGE_ID: ${{ steps.push.outputs.image_id }}
+          BRANCH_TAG: ${{ steps.push.outputs.branch_tag }}
+          SHA_TAG: ${{ steps.push.outputs.sha_tag }}
+        run: |
+          set -euo pipefail
+          generated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          jq -n \
+            --arg schemaVersion "1.0.0" \
+            --arg environment "dev" \
+            --arg serviceId "${SERVICE_ID}" \
+            --arg generatedAt "${generated_at}" \
+            --arg repository "${GITHUB_REPO}" \
+            --arg branch "${BRANCH_NAME}" \
+            --arg commitSha "${COMMIT_SHA}" \
+            --arg ciRunId "${CI_RUN_ID}" \
+            --arg ciRunUrl "${CI_RUN_URL}" \
+            --arg imageRepo "${IMAGE_REPO}" \
+            --arg imageId "${IMAGE_ID}" \
+            --arg digest "${IMAGE_DIGEST}" \
+            --arg branchTag "${BRANCH_TAG}" \
+            --arg shaTag "${SHA_TAG}" \
+            '{
+              schemaVersion: $schemaVersion,
+              environment: $environment,
+              serviceId: $serviceId,
+              generatedAt: $generatedAt,
+              repository: $repository,
+              branch: $branch,
+              commitSha: $commitSha,
+              ciRunId: $ciRunId,
+              ciRunUrl: $ciRunUrl,
+              image: {
+                repository: $imageRepo,
+                tags: [$branchTag, $shaTag],
+                imageId: $imageId,
+                digest: $digest,
+                immutableRef: ($imageRepo + "@" + $digest),
+                readinessPath: "/readyz",
+                sbom: "sbom-reference-api.cdx.json"
+              }
+            }' > reference-api-release-manifest.json
+          cat reference-api-release-manifest.json
+      - name: Upload reference API release manifest artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reference-api-release-manifest-${{ github.sha }}
+          path: reference-api-release-manifest.json
+          retention-days: 90
+          if-no-files-found: error
