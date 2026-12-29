@@ -85,7 +85,11 @@ export class FixtureDeploymentExecutor implements DeploymentExecutorPort {
  *  - `sourceType` MUST be "docker" (no mutable Git branch builds)
  *  - `dockerImage` MUST equal `${expectedImageRepo}@${artifactDigest}` verbatim
  * Description metadata carries `launchpad:<correlationId>` ONLY for post-timeout reconciliation lookup.
- * Note: Build provenance binding (repo + commitSha -> artifactDigest) must be verified by CI/registry attestation.
+ * Note: Two external preconditions remain outside Launchpad's process boundary:
+ *  1. TOCTOU config race: another Dokploy writer could alter `dockerImage` or `autoDeploy` between
+ *     `GET /api/application.one` and `POST /api/application.deploy`. Enforce single-writer access
+ *     and restrict Dokploy API-key permissions on the target slot.
+ *  2. Build provenance: `repo + commitSha -> artifactDigest` must be attested by CI/registry.
  */
 export class DokployHttpExecutor implements DeploymentExecutorPort {
   readonly mode = 'dokploy' as const;

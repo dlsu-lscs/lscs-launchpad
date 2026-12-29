@@ -476,6 +476,24 @@ describe('Live integration wiring & security gates', () => {
       .send({ resolution: 'confirmed_running', note: 'Missing external id check.' });
     expect(missingExt.status).toBe(422);
 
+    // Confirming failed while Dokploy reports non-terminal status ('done') MUST be rejected (no premature unlock).
+    const badFail = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ resolution: 'confirmed_failed', note: 'Attempt premature unlock.' });
+    expect(badFail.status).toBe(409);
+    expect(badFail.body.code).toBe('RECONCILIATION_REQUIRED');
+
+    // Confirming running with mismatched externalDeploymentId MUST be rejected.
+    const badExt = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ resolution: 'confirmed_running', externalDeploymentId: 'dok-wrong-id', note: 'Mismatched id.' });
+    expect(badExt.status).toBe(409);
+    expect(badExt.body.code).toBe('RECONCILIATION_REQUIRED');
+
     // Reconcile running -> attempting custom targetUrl override on verify-readiness is denied (403).
     await request(app)
       .post(`/api/v1/intents/${intentId}/reconcile`)
@@ -490,5 +508,166 @@ describe('Live integration wiring & security gates', () => {
       .send({ targetUrl: 'http://169.254.169.254/latest/meta-data/' });
     expect(badOverride.status).toBe(403);
     expect(badOverride.body.code).toBe('READINESS_TARGET_DENIED');
+  });
+
+  it('blocks concurrent reconcile, readiness verification, and competing intents during active delayed dispatch', async () => {
+    let releaseDispatch!: () => void;
+    let enteredDispatch!: () => void;
+    const dispatchStarted = new Promise<void>((resolve) => { enteredDispatch = resolve; });
+    const dispatchGate = new Promise<void>((resolve) => { releaseDispatch = resolve; });
+
+    const delayedExecutor: DeploymentExecutorPort = {
+      mode: 'dokploy',
+      async dispatch() {
+        enteredDispatch();
+        await dispatchGate;
+        return {
+          outcome: 'unknown_reconcile',
+          externalDeploymentId: null,
+          errorCode: 'DOKPLOY_TRANSPORT_UNKNOWN',
+          errorSummary: 'Delayed ambiguous outcome.',
+        };
+      },
+      async lookupByCorrelation() {
+        return { found: true, externalDeploymentId: 'dok-delayed-777', status: 'running' };
+      },
+    };
+
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      ALLOWED_ORIGIN: ORIGIN,
+      IDENTITY_PROVIDER: 'fixture',
+      EXECUTOR_MODE: 'dokploy',
+      DOKPLOY_API_URL: 'https://dash.example.dlsu-lscs.org',
+      DOKPLOY_API_KEY: 'dk-mock-secret',
+      DOKPLOY_SERVICE_APP_MAP: '{"reference-api":"mapped-dok-app-42"}',
+      DOKPLOY_IMAGE_REPO_MAP: '{"reference-api":"ghcr.io/dlsu-lscs/reference-api"}',
+      LOG_LEVEL: 'silent',
+    });
+    const app = createApp({
+      config,
+      logger: createLogger({ level: 'silent' }),
+      identity: new FixtureIdentityProvider(),
+      repository: new InMemoryLaunchpadRepository(),
+      executor: delayedExecutor,
+      readinessProbe: async () => ({
+        classification: 'verified_ready',
+        targetUrl: 'https://reference-api.dev.dlsu-lscs.org/readyz',
+        observedServiceId: 'reference-api',
+        observedRevision: VALID_COMMIT,
+        observedDigest: VALID_DIGEST,
+        httpStatus: 200,
+        tlsVerified: true,
+        detail: 'Simulated ready',
+      }),
+      checkDbReady: async () => true,
+    });
+
+    const created = await request(app)
+      .post('/api/v1/intents')
+      .set('Origin', ORIGIN)
+      .set('Idempotency-Key', 'delayed-race-001')
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({
+        serviceId: 'reference-api',
+        environment: 'development',
+        repo: 'dlsu-lscs/reference-api',
+        commitSha: VALID_COMMIT,
+        artifactDigest: VALID_DIGEST,
+        configSchemaVersion: '1.0',
+        summary: 'Delayed dispatch concurrency test',
+      });
+    const intentId = created.body.intent.id as string;
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/preflight`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({ presentConfigKeys: ['APP_ENV', 'PORT'] });
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/approve`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ expectedIntentSha256: created.body.intent.intentSha256, rationale: 'Approved for race test' });
+
+    // Start delayed outbound dispatch without awaiting yet.
+    const dispatchPromise = request(app)
+      .post(`/api/v1/intents/${intentId}/dispatch`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({})
+      .then((res) => res);
+
+    await dispatchStarted;
+
+    // 1. Reconcile while active -> MUST fail closed (409).
+    const concurrentReconcile = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ resolution: 'confirmed_failed', note: 'Should be blocked while active.' });
+    expect(concurrentReconcile.status).toBe(409);
+    expect(concurrentReconcile.body.code).toBe('RECONCILIATION_REQUIRED');
+
+    // 2. Readiness check while active -> MUST NOT mark verified_ready (409).
+    const concurrentReady = await request(app)
+      .post(`/api/v1/intents/${intentId}/verify-readiness`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({});
+    expect(concurrentReady.status).toBe(409);
+    expect(concurrentReady.body.code).toBe('INVALID_STATE_TRANSITION');
+
+    // 3. Competing intent on same slot -> MUST fail closed (409 SINGLE_WRITER_CONFLICT).
+    const competing = await request(app)
+      .post('/api/v1/intents')
+      .set('Origin', ORIGIN)
+      .set('Idempotency-Key', 'delayed-race-002')
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({
+        serviceId: 'reference-api',
+        environment: 'development',
+        repo: 'dlsu-lscs/reference-api',
+        commitSha: 'b'.repeat(40),
+        artifactDigest: VALID_DIGEST,
+        configSchemaVersion: '1.0',
+        summary: 'Competing intent blocked',
+      });
+    expect(competing.status).toBe(409);
+    expect(competing.body.code).toBe('SINGLE_WRITER_CONFLICT');
+
+    // Let delayed dispatch resolve as unknown_reconcile (504).
+    releaseDispatch();
+    const dispRes = await dispatchPromise;
+    expect(dispRes.status).toBe(504);
+
+    // 4. Reconcile without prior lookup evidence -> MUST fail closed (409).
+    const noLookup = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ resolution: 'confirmed_failed', note: 'No lookup yet.' });
+    expect(noLookup.status).toBe(409);
+    expect(noLookup.body.code).toBe('RECONCILIATION_REQUIRED');
+
+    // 5. After lookup returns status 'running', confirmed_failed MUST be denied; confirmed_running succeeds.
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile/lookup`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({});
+    const deniedFail = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ resolution: 'confirmed_failed', note: 'Should reject running status.' });
+    expect(deniedFail.status).toBe(409);
+
+    const okRun = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ resolution: 'confirmed_running', externalDeploymentId: 'dok-delayed-777', note: 'Matched running deploy.' });
+    expect(okRun.status).toBe(200);
+    expect(okRun.body.intent.status).toBe('dispatching');
   });
 });

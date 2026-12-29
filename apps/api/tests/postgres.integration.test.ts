@@ -410,4 +410,126 @@ describePg('PostgresLaunchpadRepository (real PostgreSQL 18 integration)', () =>
     });
     expect(nextIntent.intent.status).toBe('pending_review');
   });
+
+  it('rejects early reconcile/readiness during DISPATCH_IN_FLIGHT, recovers stale crashes, and blocks late completeDispatch overwrites', async () => {
+    const service = await repo.getServiceById('reference-api');
+    expect(service).not.toBeNull();
+    const crashHash = computeIntentSha256({
+      serviceId: 'reference-api',
+      environment: 'development',
+      repo: 'dlsu-lscs/reference-api',
+      commitSha: COMMIT_B,
+      artifactDigest: null,
+      configSchemaVersion: '1.0',
+    });
+    const { intent: crashIntent } = await repo.createIntent({
+      serviceId: 'reference-api',
+      environment: 'development',
+      repo: 'dlsu-lscs/reference-api',
+      commitSha: COMMIT_B,
+      artifactDigest: null,
+      configSchemaVersion: '1.0',
+      summary: 'Crash recovery lease test',
+      intentSha256: crashHash,
+      idempotencyKey: 'pg-crash-lease-001',
+      requestedBy: ALICE,
+      dataSource: 'database',
+      requestId: 'req-crash-create',
+    });
+    await repo.approveIntent({
+      intentId: crashIntent.id,
+      expectedIntentSha256: crashHash,
+      rationale: 'Approve crash test',
+      reviewer: BOB,
+      requestId: 'req-crash-approve',
+    });
+    await repo.recordPreflight(
+      crashIntent.id,
+      runPreflight(service!, crashIntent, { presentConfigKeys: ['APP_ENV', 'PORT'] }),
+      ALICE,
+      'req-crash-pf'
+    );
+    await repo.beginDispatch(crashIntent.id, 'corr-crash-001', 'fixture', BOB, 'req-crash-start');
+
+    // Fresh in-flight dispatch: reconcile AND readiness check MUST fail closed.
+    await expect(
+      repo.reconcileIntent({
+        intentId: crashIntent.id,
+        resolution: 'confirmed_failed',
+        externalDeploymentId: null,
+        note: 'Too early — still inside grace window.',
+        actor: BOB,
+        requestId: 'req-crash-too-early',
+      })
+    ).rejects.toMatchObject({ code: 'RECONCILIATION_REQUIRED' });
+
+    await expect(
+      repo.recordReadinessCheck({
+        intentId: crashIntent.id,
+        targetUrl: 'https://reference-api.dev.dlsu-lscs.org/readyz',
+        classification: 'verified_ready',
+        observedServiceId: 'reference-api',
+        observedRevision: COMMIT_B,
+        observedDigest: null,
+        httpStatus: 200,
+        tlsVerified: true,
+        detail: 'Must reject while DISPATCH_IN_FLIGHT',
+        actor: BOB,
+        requestId: 'req-crash-early-ready',
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_STATE_TRANSITION' });
+
+    // Competing intent on same slot MUST fail closed (single-writer lock held).
+    await expect(
+      repo.createIntent({
+        serviceId: 'reference-api',
+        environment: 'development',
+        repo: 'dlsu-lscs/reference-api',
+        commitSha: COMMIT_A,
+        artifactDigest: null,
+        configSchemaVersion: '1.0',
+        summary: 'Competing intent while in flight',
+        intentSha256: 'd'.repeat(64),
+        idempotencyKey: 'pg-crash-competing-001',
+        requestedBy: ALICE,
+        dataSource: 'database',
+        requestId: 'req-crash-competing',
+      })
+    ).rejects.toMatchObject({ code: 'SINGLE_WRITER_CONFLICT' });
+
+    // Simulate genuine process crash (backdate created_at past 60s grace window).
+    await pool.query(
+      "UPDATE deployment_executions SET created_at = NOW() - INTERVAL '120 seconds' WHERE correlation_id = $1",
+      ['corr-crash-001']
+    );
+    const recovered = await repo.reconcileIntent({
+      intentId: crashIntent.id,
+      resolution: 'confirmed_failed',
+      externalDeploymentId: null,
+      note: 'Recovered stale crash after verifying absent externally.',
+      actor: BOB,
+      requestId: 'req-crash-recover',
+    });
+    expect(recovered.intent.status).toBe('failed');
+
+    // Late completeDispatch() MUST fail closed and MUST NOT overwrite reconciled state.
+    await expect(
+      repo.completeDispatch({
+        intentId: crashIntent.id,
+        correlationId: 'corr-crash-001',
+        executorMode: 'fixture',
+        outcome: 'dispatched',
+        externalDeploymentId: 'late-ghost-deploy',
+        errorCode: null,
+        errorSummary: null,
+        actor: BOB,
+        requestId: 'req-crash-late-complete',
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_STATE_TRANSITION' });
+
+    const finalDetail = await repo.getIntentDetail(crashIntent.id);
+    expect(finalDetail?.intent.status).toBe('failed');
+    expect(finalDetail?.executions[0]?.outcome).toBe('failed');
+    expect(finalDetail?.executions[0]?.reconciledAt).not.toBeNull();
+  });
 });

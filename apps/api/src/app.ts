@@ -85,6 +85,8 @@ function getActor(res: Response): IdentityPrincipal {
 export function createApp(deps: AppDependencies) {
   const app = express();
   const executor = deps.executor ?? new FixtureDeploymentExecutor();
+  const activeDispatches = new Set<string>();
+  const TERMINAL_FAILED_STATUSES = new Set(['failed', 'error', 'cancelled', 'canceled']);
   const readinessProbe =
     deps.readinessProbe ??
     ((opts) =>
@@ -658,18 +660,24 @@ export function createApp(deps: AppDependencies) {
         const correlationId = randomUUID();
         await deps.repository.beginDispatch(intent.id, correlationId, executor.mode, actor, getRequestId(res));
 
-        const result = await executor.dispatch({
-          correlationId,
-          serviceId: service.id,
-          environment: service.environment,
-          applicationId,
-          expectedImageRepo,
-          commitSha: intent.commitSha,
-          artifactDigest: intent.artifactDigest,
-          ...(executor.mode === 'fixture' && deps.config.nodeEnv !== 'production' && parsed.data.simulateOutcome
-            ? { simulateOutcome: parsed.data.simulateOutcome }
-            : {}),
-        });
+        activeDispatches.add(intent.id);
+        let result;
+        try {
+          result = await executor.dispatch({
+            correlationId,
+            serviceId: service.id,
+            environment: service.environment,
+            applicationId,
+            expectedImageRepo,
+            commitSha: intent.commitSha,
+            artifactDigest: intent.artifactDigest,
+            ...(executor.mode === 'fixture' && deps.config.nodeEnv !== 'production' && parsed.data.simulateOutcome
+              ? { simulateOutcome: parsed.data.simulateOutcome }
+              : {}),
+          });
+        } finally {
+          activeDispatches.delete(intent.id);
+        }
 
         const { intent: updated, execution } = await deps.repository.completeDispatch({
           intentId: intent.id,
@@ -768,16 +776,64 @@ export function createApp(deps: AppDependencies) {
 
         assertCanDispatchOrReconcile(actor, service);
 
-        if (
-          executor.mode === 'dokploy' &&
-          parsed.data.resolution === 'confirmed_running' &&
-          !parsed.data.externalDeploymentId?.trim()
-        ) {
+        if (activeDispatches.has(intent.id)) {
           throw new AppError(
-            422,
-            'VALIDATION_ERROR',
-            'externalDeploymentId is required when confirming a running deployment in dokploy mode.'
+            409,
+            'RECONCILIATION_REQUIRED',
+            'Dispatch request is actively executing. Wait for completion before reconciling.'
           );
+        }
+
+        if (executor.mode === 'dokploy') {
+          const bundle = await deps.repository.getIntentDetail(intent.id);
+          const latestExec = bundle?.executions[0];
+          const lastQuery = bundle?.auditEvents.find(
+            (ev) =>
+              ev.eventType === 'intent.reconciliation_queried' &&
+              ev.metadata['correlationId'] === latestExec?.correlationId
+          );
+          if (!latestExec || !lastQuery) {
+            throw new AppError(
+              409,
+              'RECONCILIATION_REQUIRED',
+              'Query Dokploy deployment history (/reconcile/lookup) for this execution before recording a terminal resolution.'
+            );
+          }
+
+          const found = lastQuery.metadata['found'] === true;
+          const queriedExtId =
+            typeof lastQuery.metadata['externalDeploymentId'] === 'string'
+              ? lastQuery.metadata['externalDeploymentId']
+              : null;
+          const queriedStatus =
+            typeof lastQuery.metadata['status'] === 'string'
+              ? lastQuery.metadata['status'].trim().toLowerCase()
+              : '';
+
+          if (parsed.data.resolution === 'confirmed_running') {
+            if (!parsed.data.externalDeploymentId?.trim()) {
+              throw new AppError(
+                422,
+                'VALIDATION_ERROR',
+                'externalDeploymentId is required when confirming a running deployment in dokploy mode.'
+              );
+            }
+            if (!found || (queriedExtId && parsed.data.externalDeploymentId.trim() !== queriedExtId)) {
+              throw new AppError(
+                409,
+                'RECONCILIATION_REQUIRED',
+                'Cannot confirm running without a matching deployment record from Dokploy history lookup.'
+              );
+            }
+          }
+
+          if (parsed.data.resolution === 'confirmed_failed' && found && !TERMINAL_FAILED_STATUSES.has(queriedStatus)) {
+            throw new AppError(
+              409,
+              'RECONCILIATION_REQUIRED',
+              `Cannot confirm failed while Dokploy history reports non-terminal status "${queriedStatus || 'unknown'}".`
+            );
+          }
         }
 
         const result = await deps.repository.reconcileIntent({
@@ -813,6 +869,14 @@ export function createApp(deps: AppDependencies) {
         if (!service) throw new AppError(404, 'NOT_FOUND', 'Service not found.');
 
         assertCanDispatchOrReconcile(actor, service);
+
+        if (activeDispatches.has(intent.id)) {
+          throw new AppError(
+            409,
+            'INVALID_STATE_TRANSITION',
+            'Cannot verify readiness while dispatch is actively executing.'
+          );
+        }
 
         const defaultTargetUrl = `https://${service.fqdnPolicy}${service.readinessPath}`;
         const allowOverride = isReadinessOverrideAllowed();
