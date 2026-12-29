@@ -12,7 +12,7 @@ import type { IntentDetail, ReconcileLookupResult } from '@/lib/api';
 export default function DeploymentDetailPage() {
   const params = useParams<{ id: string }>();
   const [bundle, setBundle] = useState<IntentDetail | null>(null);
-  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy'>('fixture');
+  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy' | 'disabled'>('fixture');
   const [readinessOverrideAllowed, setReadinessOverrideAllowed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +109,7 @@ export default function DeploymentDetailPage() {
   };
 
   const isDokploy = executorMode === 'dokploy';
+  const isDisabled = executorMode === 'disabled';
   const unmappedTarget = isDokploy && bundle?.targetMapped === false;
   const requiredKeys = bundle?.service?.requiredConfigKeys ?? [];
   const selectedConfigKeys = requiredKeys.filter((k) => presentKeys[k]);
@@ -194,6 +195,15 @@ export default function DeploymentDetailPage() {
               </span>
             </div>
 
+            {isDisabled && (
+              <div
+                role="alert"
+                className="mb-3 rounded-md border border-[var(--attn-ink)]/40 bg-[var(--attn-bg)] px-3 py-2 text-[12.5px] text-[var(--attn-ink)]"
+              >
+                Automated deployment dispatch is disabled under the active Dokploy security hold. Preflight, approval, audit records, and manual readiness verification remain available.
+              </div>
+            )}
+
             {unmappedTarget && (
               <div
                 role="alert"
@@ -252,7 +262,7 @@ export default function DeploymentDetailPage() {
                 onClick={() =>
                   void runAction('Approve', `/api/v1/intents/${bundle.intent.id}/approve`, {
                     expectedIntentSha256: bundle.intent.intentSha256,
-                    rationale: isDokploy
+                    rationale: isDokploy || isDisabled
                       ? 'Reviewed exact commit SHA and artifact digest.'
                       : 'Reviewed exact commit SHA in nonprod portal.',
                   })
@@ -263,7 +273,7 @@ export default function DeploymentDetailPage() {
               </button>
               <button
                 type="button"
-                disabled={busy || unmappedTarget}
+                disabled={busy || unmappedTarget || isDisabled}
                 onClick={() =>
                   void runAction(
                     isDokploy ? 'Dispatch to Dokploy' : 'Dispatch (fixture)',
@@ -273,9 +283,9 @@ export default function DeploymentDetailPage() {
                 }
                 className="lp-btn-primary inline-flex min-h-10 items-center rounded-md px-3.5 text-[13px] font-semibold disabled:opacity-50"
               >
-                {isDokploy ? 'Dispatch to Dokploy' : 'Dispatch (fixture)'}
+                {isDokploy ? 'Dispatch to Dokploy' : isDisabled ? 'Dispatch held (security hold)' : 'Dispatch (fixture)'}
               </button>
-              {!isDokploy && process.env.NEXT_PUBLIC_ENABLE_FIXTURE_AUTH === 'true' && (
+              {!isDokploy && !isDisabled && process.env.NEXT_PUBLIC_ENABLE_FIXTURE_AUTH === 'true' && (
                 <button
                   type="button"
                   disabled={busy}

@@ -7,6 +7,7 @@ import { InMemoryLaunchpadRepository } from '../src/db/repository.ts';
 import { FixtureIdentityProvider } from '../src/identity/fixture-provider.ts';
 import { IdentityUnavailableError } from '../src/identity/port.ts';
 import type { IdentityPort } from '../src/identity/port.ts';
+import { DisabledDeploymentExecutor } from '../src/deploy/executor.ts';
 import type { DeploymentExecutorPort, DispatchRequest } from '../src/deploy/executor.ts';
 import { createApp } from '../src/app.ts';
 
@@ -807,5 +808,75 @@ describe('Live integration wiring & security gates', () => {
       .send({ resolution: 'confirmed_failed', externalDeploymentId: 'dok-err-42', note: 'Confirmed error status.' });
     expect(okFail.status).toBe(200);
     expect(okFail.body.intent.status).toBe('failed');
+  });
+
+  it('fails closed with 503 EXECUTOR_UNAVAILABLE without inserting executions when EXECUTOR_MODE=disabled', async () => {
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      ALLOWED_ORIGIN: ORIGIN,
+      IDENTITY_PROVIDER: 'fixture',
+      EXECUTOR_MODE: 'disabled',
+      LOG_LEVEL: 'silent',
+    });
+    const repository = new InMemoryLaunchpadRepository();
+    const app = createApp({
+      config,
+      logger: createLogger({ level: 'silent' }),
+      identity: new FixtureIdentityProvider(),
+      repository,
+      executor: new DisabledDeploymentExecutor(),
+      checkDbReady: async () => true,
+    });
+
+    const created = await request(app)
+      .post('/api/v1/intents')
+      .set('Origin', ORIGIN)
+      .set('Idempotency-Key', 'disabled-hold-01')
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({
+        serviceId: 'reference-api',
+        environment: 'development',
+        repo: 'dlsu-lscs/reference-api',
+        commitSha: VALID_COMMIT,
+        artifactDigest: VALID_DIGEST,
+        configSchemaVersion: '1.0',
+        summary: 'Intent during Dokploy security hold',
+      });
+    expect(created.status).toBe(201);
+    const intentId = created.body.intent.id as string;
+    const intentSha256 = created.body.intent.intentSha256 as string;
+
+    const pf = await request(app)
+      .post(`/api/v1/intents/${intentId}/preflight`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ presentConfigKeys: ['APP_ENV', 'PORT'] });
+    expect(pf.status).toBe(200);
+
+    const approved = await request(app)
+      .post(`/api/v1/intents/${intentId}/approve`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ expectedIntentSha256: intentSha256, rationale: 'Approved for manual hold test.' });
+    expect(approved.status).toBe(200);
+
+    const detailBefore = await request(app)
+      .get(`/api/v1/intents/${intentId}`)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph');
+    expect(detailBefore.body.targetMapped).toBe(false);
+
+    const dispatched = await request(app)
+      .post(`/api/v1/intents/${intentId}/dispatch`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({});
+    expect(dispatched.status).toBe(503);
+    expect(dispatched.body.code).toBe('EXECUTOR_UNAVAILABLE');
+
+    const detailAfter = await request(app)
+      .get(`/api/v1/intents/${intentId}`)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph');
+    expect(detailAfter.body.intent.status).toBe('approved');
+    expect(detailAfter.body.executions).toHaveLength(0);
   });
 });

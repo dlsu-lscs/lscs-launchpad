@@ -30,9 +30,27 @@ export type CorrelationLookupResult = {
  * callers MUST never blindly retry an uncertain dispatch.
  */
 export interface DeploymentExecutorPort {
-  readonly mode: 'fixture' | 'dokploy';
+  readonly mode: 'fixture' | 'dokploy' | 'disabled';
   dispatch(request: DispatchRequest): Promise<DispatchResult>;
   lookupByCorrelation(applicationId: string, correlationId: string): Promise<CorrelationLookupResult>;
+}
+
+/** Fail-closed executor used when automated dispatch is held for security/governance reasons. */
+export class DisabledDeploymentExecutor implements DeploymentExecutorPort {
+  readonly mode = 'disabled' as const;
+
+  async dispatch(_request: DispatchRequest): Promise<DispatchResult> {
+    return {
+      outcome: 'failed',
+      externalDeploymentId: null,
+      errorCode: 'EXECUTOR_DISABLED_SECURITY_HOLD',
+      errorSummary: 'Automated deployment dispatch is disabled under the active security hold.',
+    };
+  }
+
+  async lookupByCorrelation(_applicationId: string, _correlationId: string): Promise<CorrelationLookupResult> {
+    throw new Error('Automated deployment dispatch is disabled under the active security hold.');
+  }
 }
 
 /** Deterministic nonproduction fixture executor for offline validation. */

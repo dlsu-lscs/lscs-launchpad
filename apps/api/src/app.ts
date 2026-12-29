@@ -650,6 +650,14 @@ export function createApp(deps: AppDependencies) {
           );
         }
 
+        if (executor.mode === 'disabled') {
+          throw new AppError(
+            503,
+            'EXECUTOR_UNAVAILABLE',
+            'Automated deployment dispatch is disabled under the active security hold.'
+          );
+        }
+
         const applicationId = resolveExecutorApplicationId(service.id);
         const expectedImageRepo =
           executor.mode === 'dokploy' ? deps.config.dokployImageRepoMap[service.id] ?? null : null;
@@ -722,6 +730,14 @@ export function createApp(deps: AppDependencies) {
             409,
             'INVALID_STATE_TRANSITION',
             'No execution attempt exists to query for this deployment intent.'
+          );
+        }
+
+        if (executor.mode === 'disabled') {
+          throw new AppError(
+            503,
+            'EXECUTOR_UNAVAILABLE',
+            'Automated deployment dispatch is disabled under the active security hold.'
           );
         }
 

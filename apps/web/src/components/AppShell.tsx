@@ -41,7 +41,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
   const [signingOut, setSigningOut] = useState(false);
   const [principal, setPrincipal] = useState<SessionPrincipal | null>(null);
   const [sessionMode, setSessionMode] = useState<'fixture' | 'core-v3' | null>(null);
-  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy' | null>(null);
+  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy' | 'disabled' | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const drawerBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -431,10 +431,14 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
             {sessionMode === 'core-v3'
               ? executorMode === 'dokploy'
                 ? 'Dokploy · Core v3'
-                : 'Fixture · Core v3'
+                : executorMode === 'disabled'
+                  ? 'Dispatch hold · Core v3'
+                  : 'Fixture · Core v3'
               : executorMode === 'dokploy'
                 ? 'Dokploy · Nonprod'
-                : 'Nonprod · Fixture'}
+                : executorMode === 'disabled'
+                  ? 'Dispatch hold · Nonprod'
+                  : 'Nonprod · Fixture'}
           </span>
         </header>
 
@@ -455,7 +459,9 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
           <span>
             {executorMode === 'dokploy'
               ? 'Better Auth PostgreSQL sessions · Dokploy executor active.'
-              : 'Better Auth PostgreSQL sessions — fixture executor active (zero live Dokploy calls).'}
+              : executorMode === 'disabled'
+                ? 'Better Auth PostgreSQL sessions · Automated dispatch disabled (security hold).'
+                : 'Better Auth PostgreSQL sessions — fixture executor active (zero live Dokploy calls).'}
           </span>
         </footer>
       </div>

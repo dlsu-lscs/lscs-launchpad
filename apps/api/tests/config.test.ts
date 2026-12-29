@@ -189,4 +189,40 @@ describe('loadConfig (fail-closed guards)', () => {
     expect(cfg.dokployImageRepoMap).toEqual({ 'reference-api': 'ghcr.io/dlsu-lscs/reference-api' });
     expect(cfg.coreV3TeamMap).toEqual({ 'committee:SI': ['reference-team'] });
   });
+
+  it('allows EXECUTOR_MODE=disabled in production without Dokploy credentials while keeping digest enforcement on', () => {
+    const cfg = loadConfig({
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://app:pass@db:5432/launchpad',
+      ALLOWED_ORIGIN: 'https://launchpad.dev.app.dlsu-lscs.org',
+      BETTER_AUTH_SECRET: 'synthetic-test-only-config-check-32chars!',
+      BETTER_AUTH_URL: 'https://launchpad.dev.api.dlsu-lscs.org',
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+      IDENTITY_PROVIDER: 'core-v3',
+      CORE_API_URL: 'https://core.dev.api.dlsu-lscs.org',
+      CORE_API_KEY: 'lscs_0123456789abcdef0123',
+      EXECUTOR_MODE: 'disabled',
+    });
+    expect(cfg.executorMode).toBe('disabled');
+    expect(cfg.dokployApiUrl).toBeNull();
+    expect(cfg.dokployApiKey).toBeNull();
+    expect(cfg.requireArtifactDigest).toBe(true);
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgres://app:pass@db:5432/launchpad',
+        ALLOWED_ORIGIN: 'https://launchpad.dev.app.dlsu-lscs.org',
+        BETTER_AUTH_SECRET: 'synthetic-test-only-config-check-32chars!',
+        BETTER_AUTH_URL: 'https://launchpad.dev.api.dlsu-lscs.org',
+        GOOGLE_CLIENT_ID: 'client-id',
+        GOOGLE_CLIENT_SECRET: 'client-secret',
+        IDENTITY_PROVIDER: 'core-v3',
+        CORE_API_URL: 'https://core.dev.api.dlsu-lscs.org',
+        CORE_API_KEY: 'lscs_0123456789abcdef0123',
+        EXECUTOR_MODE: 'disabled',
+        REQUIRE_ARTIFACT_DIGEST: 'false',
+      })
+    ).toThrow(/REQUIRE_ARTIFACT_DIGEST/i);
+  });
 });

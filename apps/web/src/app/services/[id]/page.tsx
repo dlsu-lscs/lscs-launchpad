@@ -14,7 +14,7 @@ export default function ServiceDetailPage() {
   const router = useRouter();
   const [service, setService] = useState<ServiceItem | null>(null);
   const [targetMapped, setTargetMapped] = useState<boolean>(true);
-  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy'>('fixture');
+  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy' | 'disabled'>('fixture');
   const [requireDigest, setRequireDigest] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -141,6 +141,11 @@ export default function ServiceDetailPage() {
                   }`}
                 >
                   Dokploy target: {targetMapped ? 'Mapped' : 'Unmapped (dispatch blocked)'}
+                </div>
+              )}
+              {executorMode === 'disabled' && (
+                <div className="mt-1 text-[12px] font-medium text-[var(--attn-ink)]">
+                  Automated dispatch: Held (Dokploy security hold)
                 </div>
               )}
             </div>

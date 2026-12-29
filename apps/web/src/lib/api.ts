@@ -128,7 +128,7 @@ export type SessionState = {
   mode: 'fixture' | 'core-v3';
   authEngine: 'better-auth' | 'test-seam';
   googleOAuthConfigured: boolean;
-  executorMode?: 'fixture' | 'dokploy';
+  executorMode?: 'fixture' | 'dokploy' | 'disabled';
   requireArtifactDigest?: boolean;
   readinessOverrideAllowed?: boolean;
   principal: SessionPrincipal | null;
