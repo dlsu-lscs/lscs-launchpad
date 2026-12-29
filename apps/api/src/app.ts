@@ -804,6 +804,14 @@ export function createApp(deps: AppDependencies) {
           );
         }
 
+        if (executor.mode === 'disabled') {
+          throw new AppError(
+            503,
+            'EXECUTOR_UNAVAILABLE',
+            'Reconciliation is disabled under the active security hold to preserve executor history evidence requirements.'
+          );
+        }
+
         if (executor.mode === 'dokploy') {
           const bundle = await deps.repository.getIntentDetail(intent.id);
           const latestExec = bundle?.executions[0];

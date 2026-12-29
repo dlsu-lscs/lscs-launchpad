@@ -200,7 +200,7 @@ export default function DeploymentDetailPage() {
                 role="alert"
                 className="mb-3 rounded-md border border-[var(--attn-ink)]/40 bg-[var(--attn-bg)] px-3 py-2 text-[12.5px] text-[var(--attn-ink)]"
               >
-                Automated deployment dispatch is disabled under the active Dokploy security hold. Preflight, approval, audit records, and manual readiness verification remain available.
+                Automated deployment dispatch and reconciliation are disabled under the active Dokploy security hold. Preflight, approval, and audit records remain available; dispatch-dependent readiness transitions remain held.
               </div>
             )}
 
@@ -314,11 +314,11 @@ export default function DeploymentDetailPage() {
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={busy || unmappedTarget}
+                    disabled={busy || unmappedTarget || isDisabled}
                     onClick={() => void handleReconcileLookup()}
                     className="inline-flex min-h-10 items-center rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3.5 text-[13px] font-semibold hover:bg-[var(--hover)] disabled:opacity-50"
                   >
-                    {isDokploy ? 'Query Dokploy history' : 'Query fixture history'}
+                    {isDokploy ? 'Query Dokploy history' : isDisabled ? 'History lookup held' : 'Query fixture history'}
                   </button>
                   {lookupResult && (
                     <span className="mono text-[12px] text-[var(--ink-2)]">
@@ -356,7 +356,7 @@ export default function DeploymentDetailPage() {
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button
                     type="button"
-                    disabled={busy || (isDokploy && !reconcileExternalId.trim())}
+                    disabled={busy || isDisabled || (isDokploy && !reconcileExternalId.trim())}
                     onClick={() =>
                       void runAction('Reconcile (confirmed running)', `/api/v1/intents/${bundle.intent.id}/reconcile`, {
                         resolution: 'confirmed_running',
@@ -370,7 +370,7 @@ export default function DeploymentDetailPage() {
                   </button>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || isDisabled}
                     onClick={() =>
                       void runAction('Reconcile (confirmed failed)', `/api/v1/intents/${bundle.intent.id}/reconcile`, {
                         resolution: 'confirmed_failed',

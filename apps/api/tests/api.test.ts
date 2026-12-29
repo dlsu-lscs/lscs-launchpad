@@ -879,4 +879,105 @@ describe('Live integration wiring & security gates', () => {
     expect(detailAfter.body.intent.status).toBe('approved');
     expect(detailAfter.body.executions).toHaveLength(0);
   });
+
+  it('fails closed on /reconcile and /reconcile/lookup for unresolved intents when EXECUTOR_MODE=disabled', async () => {
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      ALLOWED_ORIGIN: ORIGIN,
+      IDENTITY_PROVIDER: 'fixture',
+      EXECUTOR_MODE: 'disabled',
+      LOG_LEVEL: 'silent',
+    });
+    const repository = new InMemoryLaunchpadRepository();
+    const app = createApp({
+      config,
+      logger: createLogger({ level: 'silent' }),
+      identity: new FixtureIdentityProvider(),
+      repository,
+      executor: new DisabledDeploymentExecutor(),
+      checkDbReady: async () => true,
+    });
+
+    const created = await request(app)
+      .post('/api/v1/intents')
+      .set('Origin', ORIGIN)
+      .set('Idempotency-Key', 'disabled-reconcile-01')
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({
+        serviceId: 'reference-api',
+        environment: 'development',
+        repo: 'dlsu-lscs/reference-api',
+        commitSha: VALID_COMMIT,
+        artifactDigest: VALID_DIGEST,
+        configSchemaVersion: '1.0',
+        summary: 'Previously unresolved intent under security hold',
+      });
+    const intentId = created.body.intent.id as string;
+    const intentSha256 = created.body.intent.intentSha256 as string;
+    const reviewer = {
+      id: '22222222-2222-4222-8222-222222222222',
+      email: 'bob.reviewer@dlsu.edu.ph',
+      fullName: 'Bob Reviewer',
+      positionId: 'TL',
+      committeeId: 'SI',
+      divisionId: 'TECH',
+      coreRoles: ['reviewer'],
+      launchpadRoles: ['reviewer'] as const,
+      teams: ['reference-team'],
+      provider: 'fixture' as const,
+    };
+    await repository.recordPreflight(intentId, {
+      ok: true,
+      checkedAt: new Date().toISOString(),
+      missingKeys: [],
+      routeCollisionOwner: null,
+      checks: [],
+    }, reviewer, 'req-pf');
+    await repository.approveIntent({
+      intentId,
+      expectedIntentSha256: intentSha256,
+      rationale: 'Approved before hold.',
+      reviewer,
+      requestId: 'req-app',
+    });
+    await repository.beginDispatch(intentId, 'corr-prev-01', 'dokploy', reviewer, 'req-disp');
+    await repository.completeDispatch({
+      intentId,
+      correlationId: 'corr-prev-01',
+      executorMode: 'dokploy',
+      outcome: 'unknown_reconcile',
+      externalDeploymentId: null,
+      errorCode: 'DOKPLOY_TRANSPORT_UNKNOWN',
+      errorSummary: 'Unresolved before disabled mode.',
+      actor: reviewer,
+      requestId: 'req-disp',
+    });
+
+    const lookupRes = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile/lookup`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({});
+    expect(lookupRes.status).toBe(503);
+    expect(lookupRes.body.code).toBe('EXECUTOR_UNAVAILABLE');
+
+    const runRes = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ resolution: 'confirmed_running', externalDeploymentId: 'dok-spoof-1', note: 'Attempt bypass.' });
+    expect(runRes.status).toBe(503);
+    expect(runRes.body.code).toBe('EXECUTOR_UNAVAILABLE');
+
+    const failRes = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ resolution: 'confirmed_failed', note: 'Attempt bypass release lock.' });
+    expect(failRes.status).toBe(503);
+    expect(failRes.body.code).toBe('EXECUTOR_UNAVAILABLE');
+
+    const after = await repository.getIntentById(intentId);
+    expect(after?.status).toBe('unknown_reconcile');
+  });
 });
