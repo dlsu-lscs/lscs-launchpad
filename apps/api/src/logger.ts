@@ -24,6 +24,8 @@ export const REDACT_PATHS = [
   'apiKey',
   'coreApiKey',
   'CORE_API_KEY',
+  'dokployApiKey',
+  'DOKPLOY_API_KEY',
   'databaseUrl',
   'DATABASE_URL',
   'MIGRATION_DATABASE_URL',
@@ -35,6 +37,7 @@ export const REDACT_PATHS = [
   '*.password',
   '*.apiKey',
   '*.coreApiKey',
+  '*.dokployApiKey',
   '*.databaseUrl',
 ];
 

@@ -6,17 +6,21 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { FiChevronLeft } from 'react-icons/fi';
 import { AppShell } from '@/components/AppShell';
-import { apiFetch, ApiError } from '@/lib/api';
+import { apiFetch, ApiError, getSession } from '@/lib/api';
 import type { DeploymentIntent, ServiceItem } from '@/lib/api';
 
 export default function ServiceDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const [service, setService] = useState<ServiceItem | null>(null);
+  const [targetMapped, setTargetMapped] = useState<boolean>(true);
+  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy'>('fixture');
+  const [requireDigest, setRequireDigest] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [commitSha, setCommitSha] = useState('a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2');
+  const [artifactDigest, setArtifactDigest] = useState('');
   const [configSchemaVersion, setConfigSchemaVersion] = useState('1.0');
   const [summary, setSummary] = useState('Deploy synthetic reference revision');
   const [submitting, setSubmitting] = useState(false);
@@ -26,8 +30,16 @@ export default function ServiceDetailPage() {
     setLoading(true);
     setError(null);
     try {
-      const data = await apiFetch<{ service: ServiceItem }>(`/api/v1/services/${encodeURIComponent(params.id)}`);
+      const [data, sess] = await Promise.all([
+        apiFetch<{ service: ServiceItem; targetMapped?: boolean }>(
+          `/api/v1/services/${encodeURIComponent(params.id)}`
+        ),
+        getSession().catch(() => null),
+      ]);
       setService(data.service);
+      setTargetMapped(data.targetMapped ?? true);
+      if (sess?.executorMode) setExecutorMode(sess.executorMode);
+      if (typeof sess?.requireArtifactDigest === 'boolean') setRequireDigest(sess.requireArtifactDigest);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Service not found.');
     } finally {
@@ -46,6 +58,7 @@ export default function ServiceDetailPage() {
     setFormError(null);
     try {
       const key = `web-${service.id}-${crypto.randomUUID()}`;
+      const cleanDigest = artifactDigest.trim().toLowerCase();
       const res = await apiFetch<{ intent: DeploymentIntent }>('/api/v1/intents', {
         method: 'POST',
         idempotencyKey: key,
@@ -54,6 +67,7 @@ export default function ServiceDetailPage() {
           environment: service.environment,
           repo: service.repo,
           commitSha: commitSha.trim().toLowerCase(),
+          ...(cleanDigest ? { artifactDigest: cleanDigest } : {}),
           configSchemaVersion: configSchemaVersion.trim(),
           summary: summary.trim(),
         },
@@ -120,6 +134,15 @@ export default function ServiceDetailPage() {
               <div className="mt-0.5 text-[12px] text-[var(--ink-3)]">
                 Auto-deploy: {service.autoDeployDisabled ? 'Disabled (single-writer)' : 'Enabled (blocked)'}
               </div>
+              {executorMode === 'dokploy' && (
+                <div
+                  className={`mt-1 text-[12px] font-medium ${
+                    targetMapped ? 'text-[var(--ink-2)]' : 'text-[var(--danger-ink)]'
+                  }`}
+                >
+                  Dokploy target: {targetMapped ? 'Mapped' : 'Unmapped (dispatch blocked)'}
+                </div>
+              )}
             </div>
           </div>
 
@@ -140,6 +163,19 @@ export default function ServiceDetailPage() {
                   value={commitSha}
                   onChange={(e) => setCommitSha(e.target.value)}
                   required
+                  className="mono mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--well)] px-3 text-[13px] focus:bg-[var(--sheet)]"
+                />
+              </div>
+              <div>
+                <label htmlFor="artifactDigest" className="block text-[12.5px] font-semibold text-[var(--ink)]">
+                  Artifact digest (OCI sha256:…){requireDigest ? ' *' : ' (optional)'}
+                </label>
+                <input
+                  id="artifactDigest"
+                  value={artifactDigest}
+                  onChange={(e) => setArtifactDigest(e.target.value)}
+                  required={requireDigest}
+                  placeholder="sha256:0123…"
                   className="mono mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--well)] px-3 text-[13px] focus:bg-[var(--sheet)]"
                 />
               </div>

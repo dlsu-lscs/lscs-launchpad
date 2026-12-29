@@ -5,6 +5,7 @@ export type DispatchRequest = {
   serviceId: string;
   environment: 'development' | 'staging';
   applicationId: string;
+  expectedImageRepo?: string | null;
   commitSha: string;
   artifactDigest: string | null;
   simulateOutcome?: 'ok' | 'timeout' | 'error';
@@ -78,8 +79,17 @@ export class FixtureDeploymentExecutor implements DeploymentExecutorPort {
 
 /**
  * Dokploy REST API adapter (tested against controlled loopback mocks until F01 clears live target).
- * NOTE: Dokploy POST /api/application.deploy has NO native idempotency key or SHA parameter,
- * so Launchpad embeds `launchpad:<correlationId>` inside `title`/`description` for reconciliation.
+ * IMPORTANT: Dokploy POST /api/application.deploy does NOT accept `dockerImage`, `digest`, or `commitSha`.
+ * Therefore dispatch() verifies the target slot via GET /api/application.one BEFORE triggering deploy:
+ *  - `autoDeploy` MUST be false (single-writer invariant)
+ *  - `sourceType` MUST be "docker" (no mutable Git branch builds)
+ *  - `dockerImage` MUST equal `${expectedImageRepo}@${artifactDigest}` verbatim
+ * Description metadata carries `launchpad:<correlationId>` ONLY for post-timeout reconciliation lookup.
+ * Note: Two external preconditions remain outside Launchpad's process boundary:
+ *  1. TOCTOU config race: another Dokploy writer could alter `dockerImage` or `autoDeploy` between
+ *     `GET /api/application.one` and `POST /api/application.deploy`. Enforce single-writer access
+ *     and restrict Dokploy API-key permissions on the target slot.
+ *  2. Build provenance: `repo + commitSha -> artifactDigest` must be attested by CI/registry.
  */
 export class DokployHttpExecutor implements DeploymentExecutorPort {
   readonly mode = 'dokploy' as const;
@@ -88,16 +98,122 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
   private readonly timeoutMs: number;
 
   constructor(options: { baseUrl: string; apiKey: string; timeoutMs?: number }) {
+    const parsed = new URL(options.baseUrl);
+    const isLoopback = ['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname);
+    if (parsed.protocol !== 'https:' && !(isLoopback && parsed.protocol === 'http:')) {
+      throw new TypeError('Dokploy API URL must use HTTPS outside local loopback tests.');
+    }
+    if (!options.apiKey.trim()) {
+      throw new TypeError('Dokploy API key is required.');
+    }
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.apiKey = options.apiKey;
     this.timeoutMs = options.timeoutMs ?? 5000;
   }
 
+  private buildEndpoint(apiPath: string): URL {
+    const url = new URL(this.baseUrl);
+    const prefix = url.pathname.replace(/\/+$/, '');
+    url.pathname = `${prefix}${apiPath}`;
+    return url;
+  }
+
   async dispatch(request: DispatchRequest): Promise<DispatchResult> {
+    if (!request.applicationId.trim()) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_TARGET_UNMAPPED',
+        errorSummary: 'Missing trusted Dokploy applicationId mapping for service.',
+      };
+    }
+    if (!request.artifactDigest || !/^sha256:[0-9a-f]{64}$/.test(request.artifactDigest)) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_DIGEST_REQUIRED',
+        errorSummary: 'Immutable OCI sha256 artifact digest is required before Dokploy dispatch.',
+      };
+    }
+    if (!request.expectedImageRepo?.trim()) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_IMAGE_REPO_UNMAPPED',
+        errorSummary: 'Missing trusted OCI image repository mapping for service.',
+      };
+    }
+
+    // Fail-closed pre-deploy verification: confirm Dokploy slot itself is pinned to the approved immutable image.
+    const expectedImageRef = `${request.expectedImageRepo.trim()}@${request.artifactDigest}`;
+    const appUrl = this.buildEndpoint('/api/application.one');
+    appUrl.searchParams.set('applicationId', request.applicationId);
+    let appRes: Response;
+    try {
+      appRes = await fetch(appUrl, {
+        method: 'GET',
+        headers: { 'x-api-key': this.apiKey, Accept: 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_PRECHECK_FAILED',
+        errorSummary: 'Could not verify Dokploy application configuration before deploy trigger.',
+      };
+    }
+    if (!appRes.ok) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: `DOKPLOY_PRECHECK_HTTP_${appRes.status}`,
+        errorSummary: `Dokploy application.one precheck returned HTTP ${appRes.status}.`,
+      };
+    }
+    let appConfig: Record<string, unknown>;
+    try {
+      const raw = (await appRes.json()) as unknown;
+      if (!raw || typeof raw !== 'object') throw new Error('Expected JSON object');
+      appConfig = raw as Record<string, unknown>;
+    } catch {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_PRECHECK_INVALID',
+        errorSummary: 'Dokploy application.one returned invalid JSON.',
+      };
+    }
+    if (appConfig['autoDeploy'] !== false) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_AUTO_DEPLOY_ENABLED',
+        errorSummary: 'Refused dispatch: Dokploy application autoDeploy must be explicitly false (single-writer).',
+      };
+    }
+    if (appConfig['sourceType'] !== 'docker') {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_NON_DOCKER_SOURCE',
+        errorSummary: 'Refused dispatch: Dokploy application sourceType must be "docker" for digest-pinned deploys.',
+      };
+    }
+    if (appConfig['dockerImage'] !== expectedImageRef) {
+      return {
+        outcome: 'failed',
+        externalDeploymentId: null,
+        errorCode: 'DOKPLOY_IMMUTABLE_IMAGE_MISMATCH',
+        errorSummary: `Refused dispatch: Dokploy slot dockerImage does not match approved immutable reference ${expectedImageRef}.`,
+      };
+    }
+
     const marker = `launchpad:${request.correlationId}`;
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}/api/application.deploy`, {
+      res = await fetch(this.buildEndpoint('/api/application.deploy'), {
         method: 'POST',
         headers: {
           'x-api-key': this.apiKey,
@@ -107,8 +223,9 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
         body: JSON.stringify({
           applicationId: request.applicationId,
           title: marker,
-          description: `${marker} service=${request.serviceId} env=${request.environment} sha=${request.commitSha}${request.artifactDigest ? ` digest=${request.artifactDigest}` : ''}`,
+          description: `${marker} service=${request.serviceId} env=${request.environment} sha=${request.commitSha} digest=${request.artifactDigest}`,
         }),
+        redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch {
@@ -155,7 +272,7 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
 
   async lookupByCorrelation(applicationId: string, correlationId: string): Promise<CorrelationLookupResult> {
     const marker = `launchpad:${correlationId}`;
-    const url = new URL(`${this.baseUrl}/api/deployment.all`);
+    const url = this.buildEndpoint('/api/deployment.all');
     url.searchParams.set('applicationId', applicationId);
 
     const res = await fetch(url, {
@@ -164,6 +281,7 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
         'x-api-key': this.apiKey,
         Accept: 'application/json',
       },
+      redirect: 'error',
       signal: AbortSignal.timeout(this.timeoutMs),
     });
 
@@ -173,7 +291,7 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
 
     const list = (await res.json()) as unknown;
     if (!Array.isArray(list)) {
-      return { found: false, externalDeploymentId: null, status: null };
+      throw new Error('Dokploy deployment lookup returned malformed non-array payload.');
     }
 
     for (const entry of list) {

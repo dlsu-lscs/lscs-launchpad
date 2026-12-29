@@ -41,6 +41,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
   const [signingOut, setSigningOut] = useState(false);
   const [principal, setPrincipal] = useState<SessionPrincipal | null>(null);
   const [sessionMode, setSessionMode] = useState<'fixture' | 'core-v3' | null>(null);
+  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy' | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const drawerBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -67,6 +68,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
         }
         setPrincipal(sess.principal);
         setSessionMode(sess.mode);
+        setExecutorMode(sess.executorMode ?? 'fixture');
       })
       .catch(() => {
         if (!active) return;
@@ -426,7 +428,13 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
             <span className="truncate text-[13.5px] font-semibold text-[var(--ink)]">{title}</span>
           </div>
           <span className="shrink-0 rounded border border-[var(--line)] bg-[var(--well)] px-2 py-1 text-[12px] font-medium text-[var(--ink-2)]">
-            {sessionMode === 'core-v3' ? 'Better Auth · Core v3' : 'Nonprod · Better Auth'}
+            {sessionMode === 'core-v3'
+              ? executorMode === 'dokploy'
+                ? 'Dokploy · Core v3'
+                : 'Fixture · Core v3'
+              : executorMode === 'dokploy'
+                ? 'Dokploy · Nonprod'
+                : 'Nonprod · Fixture'}
           </span>
         </header>
 
@@ -444,7 +452,11 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
 
         <footer className="mx-auto flex w-full max-w-[1120px] flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-4 py-4 text-[12px] text-[var(--ink-3)] md:px-5">
           <span>LSCS Launchpad · From idea to deployment</span>
-          <span>Better Auth PostgreSQL sessions — live Core v3 / Dokploy / OAuth require F01 provisioning.</span>
+          <span>
+            {executorMode === 'dokploy'
+              ? 'Better Auth PostgreSQL sessions · Dokploy executor active.'
+              : 'Better Auth PostgreSQL sessions — fixture executor active (zero live Dokploy calls).'}
+          </span>
         </footer>
       </div>
     </div>

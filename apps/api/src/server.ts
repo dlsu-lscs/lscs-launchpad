@@ -5,10 +5,11 @@ import { InMemoryLaunchpadRepository, PostgresLaunchpadRepository } from './db/r
 import type { LaunchpadRepository } from './db/repository.ts';
 import { createAuth } from './auth/better-auth.ts';
 import { createPostgresFixtureSession } from './auth/fixture-session.ts';
-import { CoreV3IdentityProvider } from './identity/core-v3-provider.ts';
+import { CoreV3IdentityProvider, createCoreV3TeamResolver } from './identity/core-v3-provider.ts';
 import { FixtureIdentityProvider } from './identity/fixture-provider.ts';
 import type { IdentityPort } from './identity/port.ts';
-import { FixtureDeploymentExecutor } from './deploy/executor.ts';
+import { DokployHttpExecutor, FixtureDeploymentExecutor } from './deploy/executor.ts';
+import type { DeploymentExecutorPort } from './deploy/executor.ts';
 import { createApp } from './app.ts';
 
 const config = loadConfig();
@@ -25,6 +26,7 @@ const identity: IdentityPort =
     ? new CoreV3IdentityProvider({
         baseUrl: config.coreApiUrl!,
         apiKey: config.coreApiKey!,
+        teamResolver: createCoreV3TeamResolver(config.coreV3TeamMap),
       })
     : new FixtureIdentityProvider();
 
@@ -35,8 +37,14 @@ const createFixtureSession =
     ? (email: string) => createPostgresFixtureSession({ db, config, identity, email })
     : undefined;
 
-// Live Dokploy executor remains gated behind verified F01 target + scoped key provisioning.
-const executor = new FixtureDeploymentExecutor();
+// Wire real Dokploy REST executor strictly from validated runtime config (no silent fixture fallback).
+const executor: DeploymentExecutorPort =
+  config.executorMode === 'dokploy'
+    ? new DokployHttpExecutor({
+        baseUrl: config.dokployApiUrl!,
+        apiKey: config.dokployApiKey!,
+      })
+    : new FixtureDeploymentExecutor();
 
 const app = createApp({
   config,
@@ -59,6 +67,8 @@ const server = app.listen(config.port, config.host, () => {
       authEngine: auth ? 'better-auth' : 'test-seam',
       googleOAuthConfigured: Boolean(config.googleClientId && config.googleClientSecret),
       executorMode: executor.mode,
+      mappedServicesCount: Object.keys(config.dokployAppMap).length,
+      requireArtifactDigest: config.requireArtifactDigest,
       persistence: pool ? 'postgresql' : 'in_memory_synthetic',
     },
     'LSCS Launchpad API listening'

@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CoreV3IdentityProvider } from '../src/identity/core-v3-provider.ts';
+import { CoreV3IdentityProvider, createCoreV3TeamResolver } from '../src/identity/core-v3-provider.ts';
 import { IdentityUnavailableError } from '../src/identity/port.ts';
 
 let mode: 'ok' | 'absent' | 'error500' | 'badjson' | 'timeout' | 'v1health' = 'ok';
@@ -124,5 +124,19 @@ describe('CoreV3IdentityProvider (loopback contract)', () => {
     const h = await provider.checkHealth();
     expect(h.ok).toBe(false);
     expect(h.reason).toContain('HTTP 400');
+  });
+
+  it('resolves teams strictly from explicit CORE_V3_TEAM_MAP (default deny when empty)', async () => {
+    mode = 'ok';
+    const emptyResolver = createCoreV3TeamResolver({});
+    expect(emptyResolver({ committeeId: 'SI', roles: ['launchpad:requester'] })).toEqual([]);
+
+    const provider = new CoreV3IdentityProvider({
+      baseUrl,
+      apiKey: 'lscs_synthetic_test_key_0001',
+      teamResolver: createCoreV3TeamResolver({ 'committee:SI': ['reference-team'] }),
+    });
+    const principal = await provider.lookupByEmail('officer@dlsu.edu.ph');
+    expect(principal?.teams).toEqual(['reference-team']);
   });
 });

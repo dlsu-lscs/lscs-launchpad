@@ -1,3 +1,7 @@
 # Verified false positive: synthetic legacy-JWT placeholder in negative config unit test.
 # No other paths, rules, or commits are suppressed.
 686089de83c9e4992e4707213bbc807297c0626f:apps/api/tests/config.test.ts:generic-api-key:77
+# Verified false positive: HTTP Idempotency-Key test label ('dok-unmapped-01').
+058430bab69370bf0384b239016e0a854a927794:apps/api/tests/api.test.ts:generic-api-key:389
+# Verified false positive: idempotencyKey test label ('pg-crash-competing-001').
+4cca774b889d2194de5b7fa67fc0eb443d06bc2c:apps/api/tests/postgres.integration.test.ts:generic-api-key:493

@@ -38,6 +38,33 @@ function mapLaunchpadRoles(coreRoles: ReadonlyArray<string>): LaunchpadRole[] {
   return [...mapped];
 }
 
+/**
+ * Builds an explicit, default-deny team resolver from validated configuration.
+ * Matches exact Core role strings (case-insensitive) and `committee:<id>` keys.
+ */
+export function createCoreV3TeamResolver(
+  teamMap: Readonly<Record<string, ReadonlyArray<string>>>
+): (member: { committeeId: string | null; roles: string[] }) => string[] {
+  const normalized = new Map<string, ReadonlyArray<string>>();
+  for (const [k, teams] of Object.entries(teamMap)) {
+    normalized.set(k.trim().toLowerCase(), teams);
+  }
+  if (normalized.size === 0) return () => [];
+
+  return (member) => {
+    const out = new Set<string>();
+    if (member.committeeId) {
+      const byCommittee = normalized.get(`committee:${member.committeeId.trim().toLowerCase()}`);
+      if (byCommittee) for (const t of byCommittee) out.add(t);
+    }
+    for (const rawRole of member.roles) {
+      const byRole = normalized.get(rawRole.trim().toLowerCase());
+      if (byRole) for (const t of byRole) out.add(t);
+    }
+    return [...out];
+  };
+}
+
 export class CoreV3IdentityProvider implements IdentityPort {
   readonly mode = 'core-v3' as const;
   private readonly baseUrl: string;
@@ -72,6 +99,7 @@ export class CoreV3IdentityProvider implements IdentityPort {
           Accept: 'application/json',
         },
         body: JSON.stringify({ email: cleanEmail }),
+        redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch {
@@ -125,6 +153,7 @@ export class CoreV3IdentityProvider implements IdentityPort {
     try {
       const res = await fetch(`${this.baseUrl}/health`, {
         method: 'GET',
+        redirect: 'error',
         signal: AbortSignal.timeout(3000),
       });
       if (!res.ok) {
