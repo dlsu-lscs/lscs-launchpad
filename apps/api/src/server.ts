@@ -8,7 +8,7 @@ import { createPostgresFixtureSession } from './auth/fixture-session.ts';
 import { CoreV3IdentityProvider, createCoreV3TeamResolver } from './identity/core-v3-provider.ts';
 import { FixtureIdentityProvider } from './identity/fixture-provider.ts';
 import type { IdentityPort } from './identity/port.ts';
-import { DokployHttpExecutor, FixtureDeploymentExecutor } from './deploy/executor.ts';
+import { DisabledDeploymentExecutor, DokployHttpExecutor, FixtureDeploymentExecutor } from './deploy/executor.ts';
 import type { DeploymentExecutorPort } from './deploy/executor.ts';
 import { createApp } from './app.ts';
 
@@ -37,14 +37,16 @@ const createFixtureSession =
     ? (email: string) => createPostgresFixtureSession({ db, config, identity, email })
     : undefined;
 
-// Wire real Dokploy REST executor strictly from validated runtime config (no silent fixture fallback).
+// Wire executor strictly from validated runtime config (no silent fixture fallback).
 const executor: DeploymentExecutorPort =
   config.executorMode === 'dokploy'
     ? new DokployHttpExecutor({
         baseUrl: config.dokployApiUrl!,
         apiKey: config.dokployApiKey!,
       })
-    : new FixtureDeploymentExecutor();
+    : config.executorMode === 'disabled'
+      ? new DisabledDeploymentExecutor()
+      : new FixtureDeploymentExecutor();
 
 const app = createApp({
   config,

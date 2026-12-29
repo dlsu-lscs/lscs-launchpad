@@ -49,7 +49,7 @@ const RawEnvSchema = z.object({
   CORE_API_URL: z.string().url().optional(),
   CORE_API_KEY: z.string().optional(),
   CORE_V3_TEAM_MAP: z.string().optional(),
-  EXECUTOR_MODE: z.enum(['fixture', 'dokploy']).default('fixture'),
+  EXECUTOR_MODE: z.enum(['fixture', 'dokploy', 'disabled']).default('fixture'),
   DOKPLOY_API_URL: z.string().url().optional(),
   DOKPLOY_API_KEY: z.string().min(1).optional(),
   DOKPLOY_SERVICE_APP_MAP: z.string().optional(),
@@ -77,7 +77,7 @@ export type AppConfig = {
   coreApiUrl: string | null;
   coreApiKey: string | null;
   coreV3TeamMap: Readonly<Record<string, ReadonlyArray<string>>>;
-  executorMode: 'fixture' | 'dokploy';
+  executorMode: 'fixture' | 'dokploy' | 'disabled';
   dokployApiUrl: string | null;
   dokployApiKey: string | null;
   dokployAppMap: Readonly<Record<string, string>>;
@@ -246,7 +246,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       ? true
       : data.REQUIRE_ARTIFACT_DIGEST === 'false'
         ? false
-        : data.EXECUTOR_MODE === 'dokploy' || data.NODE_ENV === 'production';
+        : data.EXECUTOR_MODE === 'dokploy' || data.EXECUTOR_MODE === 'disabled' || data.NODE_ENV === 'production';
 
   const allowedOrigin = data.ALLOWED_ORIGIN ? new URL(data.ALLOWED_ORIGIN).origin : null;
   const defaultAuthUrl = `http://127.0.0.1:${data.PORT}`;

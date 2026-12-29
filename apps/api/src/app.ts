@@ -650,6 +650,14 @@ export function createApp(deps: AppDependencies) {
           );
         }
 
+        if (executor.mode === 'disabled') {
+          throw new AppError(
+            503,
+            'EXECUTOR_UNAVAILABLE',
+            'Automated deployment dispatch is disabled under the active security hold.'
+          );
+        }
+
         const applicationId = resolveExecutorApplicationId(service.id);
         const expectedImageRepo =
           executor.mode === 'dokploy' ? deps.config.dokployImageRepoMap[service.id] ?? null : null;
@@ -725,6 +733,14 @@ export function createApp(deps: AppDependencies) {
           );
         }
 
+        if (executor.mode === 'disabled') {
+          throw new AppError(
+            503,
+            'EXECUTOR_UNAVAILABLE',
+            'Automated deployment dispatch is disabled under the active security hold.'
+          );
+        }
+
         const applicationId = resolveExecutorApplicationId(service.id);
         let lookup;
         try {
@@ -785,6 +801,14 @@ export function createApp(deps: AppDependencies) {
             409,
             'RECONCILIATION_REQUIRED',
             'Dispatch request is actively executing. Wait for completion before reconciling.'
+          );
+        }
+
+        if (executor.mode === 'disabled') {
+          throw new AppError(
+            503,
+            'EXECUTOR_UNAVAILABLE',
+            'Reconciliation is disabled under the active security hold to preserve executor history evidence requirements.'
           );
         }
 
