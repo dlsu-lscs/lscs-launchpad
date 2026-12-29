@@ -85,7 +85,11 @@ function getActor(res: Response): IdentityPrincipal {
 export function createApp(deps: AppDependencies) {
   const app = express();
   const executor = deps.executor ?? new FixtureDeploymentExecutor();
+  // Single-instance constraint: this Set only guards outbound dispatches inside the current API process.
+  // Multi-instance safety relies on PostgreSQL's DISPATCH_RECOVERY_GRACE_MS lease window and optimistic SQL guards;
+  // do not scale Launchpad API horizontally without keeping graceMs > max outbound dispatch + DB completion time.
   const activeDispatches = new Set<string>();
+  const ACTIVE_OR_DONE_STATUSES = new Set(['queued', 'pending', 'running', 'done', 'success']);
   const TERMINAL_FAILED_STATUSES = new Set(['failed', 'error', 'cancelled', 'canceled']);
   const readinessProbe =
     deps.readinessProbe ??
@@ -802,8 +806,9 @@ export function createApp(deps: AppDependencies) {
 
           const found = lastQuery.metadata['found'] === true;
           const queriedExtId =
-            typeof lastQuery.metadata['externalDeploymentId'] === 'string'
-              ? lastQuery.metadata['externalDeploymentId']
+            typeof lastQuery.metadata['externalDeploymentId'] === 'string' &&
+            lastQuery.metadata['externalDeploymentId'].trim().length > 0
+              ? lastQuery.metadata['externalDeploymentId'].trim()
               : null;
           const queriedStatus =
             typeof lastQuery.metadata['status'] === 'string'
@@ -811,28 +816,38 @@ export function createApp(deps: AppDependencies) {
               : '';
 
           if (parsed.data.resolution === 'confirmed_running') {
-            if (!parsed.data.externalDeploymentId?.trim()) {
+            const suppliedExtId = parsed.data.externalDeploymentId?.trim() ?? '';
+            if (!suppliedExtId) {
               throw new AppError(
                 422,
                 'VALIDATION_ERROR',
                 'externalDeploymentId is required when confirming a running deployment in dokploy mode.'
               );
             }
-            if (!found || (queriedExtId && parsed.data.externalDeploymentId.trim() !== queriedExtId)) {
+            if (!found || !queriedExtId || suppliedExtId !== queriedExtId) {
               throw new AppError(
                 409,
                 'RECONCILIATION_REQUIRED',
-                'Cannot confirm running without a matching deployment record from Dokploy history lookup.'
+                'Cannot confirm running without a matching, nonempty deployment ID from Dokploy history lookup.'
+              );
+            }
+            if (!ACTIVE_OR_DONE_STATUSES.has(queriedStatus)) {
+              throw new AppError(
+                409,
+                'RECONCILIATION_REQUIRED',
+                `Cannot confirm running when Dokploy history reports status "${queriedStatus || 'unknown'}".`
               );
             }
           }
 
-          if (parsed.data.resolution === 'confirmed_failed' && found && !TERMINAL_FAILED_STATUSES.has(queriedStatus)) {
-            throw new AppError(
-              409,
-              'RECONCILIATION_REQUIRED',
-              `Cannot confirm failed while Dokploy history reports non-terminal status "${queriedStatus || 'unknown'}".`
-            );
+          if (parsed.data.resolution === 'confirmed_failed') {
+            if (!found || !TERMINAL_FAILED_STATUSES.has(queriedStatus)) {
+              throw new AppError(
+                409,
+                'RECONCILIATION_REQUIRED',
+                `Cannot confirm failed unless Dokploy history explicitly reports a terminal failed/cancelled record (found=${String(found)}, status="${queriedStatus || 'unknown'}"). Absent or inconclusive evidence keeps the single-writer lock held.`
+              );
+            }
           }
         }
 

@@ -4,7 +4,7 @@ import { DokployHttpExecutor } from '../src/deploy/executor.ts';
 
 const VALID_DIGEST = 'sha256:' + 'a'.repeat(64);
 const IMAGE_REPO = 'ghcr.io/dlsu-lscs/reference-api';
-let mode: 'ok' | 'reject401' | 'http503' | 'timeout' = 'ok';
+let mode: 'ok' | 'reject401' | 'http503' | 'timeout' | 'malformed_lookup' = 'ok';
 let appOneFixture: Record<string, unknown> = {
   applicationId: 'app-ref-01',
   sourceType: 'docker',
@@ -63,7 +63,7 @@ beforeAll(async () => {
 
     if (req.method === 'GET' && req.url?.startsWith('/api/deployment.all')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(deployments));
+      res.end(JSON.stringify(mode === 'malformed_lookup' ? { unexpected: true } : deployments));
       return;
     }
 
@@ -192,6 +192,12 @@ describe('DokployHttpExecutor (loopback mock contract)', () => {
     });
     expect(rTimeout.outcome).toBe('unknown_reconcile');
     expect(rTimeout.errorCode).toBe('DOKPLOY_TRANSPORT_UNKNOWN');
+  });
+
+  it('rejects malformed non-array deployment.all responses instead of returning found:false', async () => {
+    mode = 'malformed_lookup';
+    const exec = new DokployHttpExecutor({ baseUrl, apiKey: 'dk_test_key', timeoutMs: 200 });
+    await expect(exec.lookupByCorrelation('app-ref-01', 'corr-12345678')).rejects.toThrow(/malformed/i);
   });
 
   it('rejects insecure non-loopback HTTP URLs and blank API keys', () => {

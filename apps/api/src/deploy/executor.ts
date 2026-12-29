@@ -291,7 +291,7 @@ export class DokployHttpExecutor implements DeploymentExecutorPort {
 
     const list = (await res.json()) as unknown;
     if (!Array.isArray(list)) {
-      return { found: false, externalDeploymentId: null, status: null };
+      throw new Error('Dokploy deployment lookup returned malformed non-array payload.');
     }
 
     for (const entry of list) {

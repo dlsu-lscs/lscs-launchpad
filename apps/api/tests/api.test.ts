@@ -670,4 +670,142 @@ describe('Live integration wiring & security gates', () => {
     expect(okRun.status).toBe(200);
     expect(okRun.body.intent.status).toBe('dispatching');
   });
+
+  it('rejects found:false, inconclusive status, and missing deployment ID during Dokploy reconciliation', async () => {
+    let lookupResponse: { found: boolean; externalDeploymentId: string | null; status: string | null } = {
+      found: false,
+      externalDeploymentId: null,
+      status: null,
+    };
+    const mockExecutor: DeploymentExecutorPort = {
+      mode: 'dokploy',
+      async dispatch() {
+        return {
+          outcome: 'unknown_reconcile',
+          externalDeploymentId: null,
+          errorCode: 'DOKPLOY_TRANSPORT_UNKNOWN',
+          errorSummary: 'Ambiguous timeout.',
+        };
+      },
+      async lookupByCorrelation() {
+        return lookupResponse;
+      },
+    };
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      ALLOWED_ORIGIN: ORIGIN,
+      IDENTITY_PROVIDER: 'fixture',
+      EXECUTOR_MODE: 'dokploy',
+      DOKPLOY_API_URL: 'https://dash.example.dlsu-lscs.org',
+      DOKPLOY_API_KEY: 'dk-mock-secret',
+      DOKPLOY_SERVICE_APP_MAP: '{"reference-api":"mapped-dok-app-42"}',
+      DOKPLOY_IMAGE_REPO_MAP: '{"reference-api":"ghcr.io/dlsu-lscs/reference-api"}',
+      LOG_LEVEL: 'silent',
+    });
+    const app = createApp({
+      config,
+      logger: createLogger({ level: 'silent' }),
+      identity: new FixtureIdentityProvider(),
+      repository: new InMemoryLaunchpadRepository(),
+      executor: mockExecutor,
+      checkDbReady: async () => true,
+    });
+
+    const created = await request(app)
+      .post('/api/v1/intents')
+      .set('Origin', ORIGIN)
+      .set('Idempotency-Key', 'dok-ev-check-01')
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({
+        serviceId: 'reference-api',
+        environment: 'development',
+        repo: 'dlsu-lscs/reference-api',
+        commitSha: VALID_COMMIT,
+        artifactDigest: VALID_DIGEST,
+        configSchemaVersion: '1.0',
+        summary: 'Evidence sufficiency test',
+      });
+    const intentId = created.body.intent.id as string;
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/preflight`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'alice.requester@dlsu.edu.ph')
+      .send({ presentConfigKeys: ['APP_ENV', 'PORT'] });
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/approve`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ expectedIntentSha256: created.body.intent.intentSha256, rationale: 'Approved' });
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/dispatch`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({});
+
+    // 1. found: false MUST NOT release single-writer lock via confirmed_failed OR confirm running.
+    lookupResponse = { found: false, externalDeploymentId: null, status: null };
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile/lookup`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({});
+    expect(
+      (await request(app)
+        .post(`/api/v1/intents/${intentId}/reconcile`)
+        .set('Origin', ORIGIN)
+        .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+        .send({ resolution: 'confirmed_failed', note: 'Absent record must not unlock.' })).status
+    ).toBe(409);
+    expect(
+      (await request(app)
+        .post(`/api/v1/intents/${intentId}/reconcile`)
+        .set('Origin', ORIGIN)
+        .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+        .send({ resolution: 'confirmed_running', externalDeploymentId: 'dok-fake-1', note: 'Absent record.' })).status
+    ).toBe(409);
+
+    // 2. found: true with empty ID or unknown status MUST reject both resolutions.
+    lookupResponse = { found: true, externalDeploymentId: null, status: 'unknown' };
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile/lookup`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({});
+    expect(
+      (await request(app)
+        .post(`/api/v1/intents/${intentId}/reconcile`)
+        .set('Origin', ORIGIN)
+        .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+        .send({ resolution: 'confirmed_running', externalDeploymentId: 'dok-fake-1', note: 'Missing ID.' })).status
+    ).toBe(409);
+    expect(
+      (await request(app)
+        .post(`/api/v1/intents/${intentId}/reconcile`)
+        .set('Origin', ORIGIN)
+        .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+        .send({ resolution: 'confirmed_failed', note: 'Unknown status.' })).status
+    ).toBe(409);
+
+    // 3. Explicit terminal failure ('error') rejects confirmed_running and allows confirmed_failed.
+    lookupResponse = { found: true, externalDeploymentId: 'dok-err-42', status: 'error' };
+    await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile/lookup`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({});
+    expect(
+      (await request(app)
+        .post(`/api/v1/intents/${intentId}/reconcile`)
+        .set('Origin', ORIGIN)
+        .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+        .send({ resolution: 'confirmed_running', externalDeploymentId: 'dok-err-42', note: 'Error is not running.' })).status
+    ).toBe(409);
+    const okFail = await request(app)
+      .post(`/api/v1/intents/${intentId}/reconcile`)
+      .set('Origin', ORIGIN)
+      .set('x-launchpad-test-email', 'bob.reviewer@dlsu.edu.ph')
+      .send({ resolution: 'confirmed_failed', externalDeploymentId: 'dok-err-42', note: 'Confirmed error status.' });
+    expect(okFail.status).toBe(200);
+    expect(okFail.body.intent.status).toBe('failed');
+  });
 });
