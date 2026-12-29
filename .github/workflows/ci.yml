@@ -108,6 +108,7 @@ jobs:
       BUILD_SHA: ${{ github.sha }}
       REPO_URL: https://github.com/${{ github.repository }}
       NEXT_PUBLIC_API_URL_DEFAULT: https://api.example.invalid
+      WEB_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,7 +126,7 @@ jobs:
       - name: Build Web container image (with OCI provenance labels)
         run: |
           build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          web_api_url="${{ vars.NEXT_PUBLIC_API_URL }}"
+          web_api_url="${WEB_API_URL}"
           if [ -z "${web_api_url}" ]; then
             web_api_url="${NEXT_PUBLIC_API_URL_DEFAULT}"
           fi
@@ -178,24 +179,29 @@ jobs:
             sbom-web.cdx.json
           retention-days: 30
           if-no-files-found: error
-      - name: Export scanned images for trusted branch publish
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main')
+      - name: Export scanned images for trusted dev branch publish
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
         run: |
+          set -euo pipefail
           mkdir -p scanned-images
+          docker image inspect --format '{{.Id}}' lscs-launchpad-api:ci > scanned-images/api-image-id.txt
+          docker image inspect --format '{{.Id}}' lscs-launchpad-web:ci > scanned-images/web-image-id.txt
           docker save -o scanned-images/lscs-launchpad-api.tar lscs-launchpad-api:ci
           docker save -o scanned-images/lscs-launchpad-web.tar lscs-launchpad-web:ci
       - name: Upload scanned image tarballs
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scanned-images-${{ github.sha }}
-          path: scanned-images/*.tar
+          path: |
+            scanned-images/*.tar
+            scanned-images/*.txt
           retention-days: 1
           if-no-files-found: error
 
   publish:
-    name: Publish scanned images, attest provenance & release manifest
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main')
+    name: Publish scanned dev images, attest provenance & release manifest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
     needs: [api, web, secrets, containers]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -213,10 +219,26 @@ jobs:
       CI_RUN_ID: ${{ github.run_id }}
       CI_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
       GITHUB_REPO: ${{ github.repository }}
+      NEXT_PUBLIC_API_URL_DEFAULT: https://api.example.invalid
+      WEB_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
     outputs:
       api_digest: ${{ steps.push.outputs.api_digest }}
       web_digest: ${{ steps.push.outputs.web_digest }}
     steps:
+      - name: Verify finalized dev Web build-time configuration
+        run: |
+          set -euo pipefail
+          if [ -z "${WEB_API_URL}" ] || [ "${WEB_API_URL}" = "${NEXT_PUBLIC_API_URL_DEFAULT}" ]; then
+            echo "::error::Repository variable NEXT_PUBLIC_API_URL must be set to the finalized dev API HTTPS origin before publishing."
+            exit 1
+          fi
+          case "${WEB_API_URL}" in
+            https://*) ;;
+            *)
+              echo "::error::Repository variable NEXT_PUBLIC_API_URL must use https://."
+              exit 1
+              ;;
+          esac
       - name: Download scanned image tarballs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -241,10 +263,20 @@ jobs:
           branch_tag="${BRANCH_NAME}-${short_sha}"
           sha_tag="sha-${COMMIT_SHA}"
 
+          expected_api_id="$(cat scanned-images/api-image-id.txt)"
+          expected_web_id="$(cat scanned-images/web-image-id.txt)"
+          test -n "${expected_api_id}"
+          test -n "${expected_web_id}"
+
           docker load -i scanned-images/lscs-launchpad-api.tar
           docker load -i scanned-images/lscs-launchpad-web.tar
 
-          # Tag and push immutable tags only (no :latest)
+          loaded_api_id="$(docker image inspect --format '{{.Id}}' lscs-launchpad-api:ci)"
+          loaded_web_id="$(docker image inspect --format '{{.Id}}' lscs-launchpad-web:ci)"
+          test "${loaded_api_id}" = "${expected_api_id}"
+          test "${loaded_web_id}" = "${expected_web_id}"
+
+          # Tag and push immutable tags only (no :latest); digests are authoritative
           docker tag lscs-launchpad-api:ci "${API_REPO}:${branch_tag}"
           docker tag lscs-launchpad-api:ci "${API_REPO}:${sha_tag}"
           docker push "${API_REPO}:${branch_tag}"
@@ -257,10 +289,12 @@ jobs:
           docker push "${WEB_REPO}:${sha_tag}"
           web_digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${WEB_REPO}:${sha_tag}" | awk -F'@' '{print $2}')"
 
-          test -n "${api_digest}"
-          test -n "${web_digest}"
+          [[ "${api_digest}" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "${web_digest}" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "api_digest=${api_digest}" >> "${GITHUB_OUTPUT}"
           echo "web_digest=${web_digest}" >> "${GITHUB_OUTPUT}"
+          echo "api_image_id=${loaded_api_id}" >> "${GITHUB_OUTPUT}"
+          echo "web_image_id=${loaded_web_id}" >> "${GITHUB_OUTPUT}"
           echo "branch_tag=${branch_tag}" >> "${GITHUB_OUTPUT}"
           echo "sha_tag=${sha_tag}" >> "${GITHUB_OUTPUT}"
       - name: Attest build provenance for API image
@@ -279,6 +313,8 @@ jobs:
         env:
           API_DIGEST: ${{ steps.push.outputs.api_digest }}
           WEB_DIGEST: ${{ steps.push.outputs.web_digest }}
+          API_IMAGE_ID: ${{ steps.push.outputs.api_image_id }}
+          WEB_IMAGE_ID: ${{ steps.push.outputs.web_image_id }}
           BRANCH_TAG: ${{ steps.push.outputs.branch_tag }}
           SHA_TAG: ${{ steps.push.outputs.sha_tag }}
         run: |
@@ -286,6 +322,7 @@ jobs:
           generated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           jq -n \
             --arg schemaVersion "1.0.0" \
+            --arg environment "dev" \
             --arg generatedAt "${generated_at}" \
             --arg repository "${GITHUB_REPO}" \
             --arg branch "${BRANCH_NAME}" \
@@ -294,12 +331,16 @@ jobs:
             --arg ciRunUrl "${CI_RUN_URL}" \
             --arg apiRepo "${API_REPO}" \
             --arg apiDigest "${API_DIGEST}" \
+            --arg apiImageId "${API_IMAGE_ID}" \
             --arg webRepo "${WEB_REPO}" \
             --arg webDigest "${WEB_DIGEST}" \
+            --arg webImageId "${WEB_IMAGE_ID}" \
+            --arg webApiUrl "${WEB_API_URL}" \
             --arg branchTag "${BRANCH_TAG}" \
             --arg shaTag "${SHA_TAG}" \
             '{
               schemaVersion: $schemaVersion,
+              environment: $environment,
               generatedAt: $generatedAt,
               repository: $repository,
               branch: $branch,
@@ -310,6 +351,7 @@ jobs:
                 api: {
                   repository: $apiRepo,
                   tags: [$branchTag, $shaTag],
+                  imageId: $apiImageId,
                   digest: $apiDigest,
                   immutableRef: ($apiRepo + "@" + $apiDigest),
                   sbom: "sbom-api.cdx.json"
@@ -317,15 +359,18 @@ jobs:
                 web: {
                   repository: $webRepo,
                   tags: [$branchTag, $shaTag],
+                  imageId: $webImageId,
                   digest: $webDigest,
                   immutableRef: ($webRepo + "@" + $webDigest),
+                  nextPublicApiUrl: $webApiUrl,
                   sbom: "sbom-web.cdx.json"
                 }
               },
               referencePilot: {
                 serviceId: "reference-api-dev",
                 expectedRepoEnv: "DOKPLOY_IMAGE_REPO_MAP",
-                requirement: "Publish off-VPS with Trivy scan, CycloneDX SBOM, OCI revision label, and @sha256: digest before T07 dispatch."
+                status: "external-artifact-required",
+                requirement: "No reference-api source exists in this repository. Publish separately off-VPS with Trivy scan, CycloneDX SBOM, OCI revision label, and @sha256: digest before T07 dispatch."
               }
             }' > release-manifest.json
           cat release-manifest.json

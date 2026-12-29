@@ -7,13 +7,16 @@ Launchpad builds, scans, attests, and publishes container images exclusively on 
 1. **PRs and pushes (`dev`, `staging`, `main`)**
    - `api`, `web`, and `secrets` run with `permissions: {}` default-deny and `contents: read`.
    - `containers` builds `lscs-launchpad-api:ci` and `lscs-launchpad-web:ci` with OCI labels (`org.opencontainers.image.title`, `source`, `revision`, `created`), scans **those exact images** with pinned Trivy (`CRITICAL,HIGH`, `ignore-unfixed: true`, `exit-code: "1"`), and emits CycloneDX SBOMs (`sbom-api.cdx.json`, `sbom-web.cdx.json`).
-2. **Trusted branch pushes only (`dev`, `staging`, `main`)**
-   - `containers` exports the exact scanned image tarballs (`docker save`) as 1-day artifacts.
-   - `publish` (gated on `needs: [api, web, secrets, containers]`, never executed on `pull_request`) loads those exact tarballs (`docker load`, **zero rebuild**), pushes immutable tags (`<branch>-<shortsha>` and `sha-<fullsha>`, **no `:latest`**) to:
+2. **Trusted `dev` branch pushes only (`github.event_name == 'push' && github.ref == 'refs/heads/dev'`)**
+   - Initial publishing is restricted exclusively to `dev`. `staging` and `main` releases remain disabled until development acceptance and environment-specific Web build configuration are finalized.
+   - `containers` records each scanned image ID (`api-image-id.txt`, `web-image-id.txt`) alongside the exact scanned image tarballs (`docker save`) as 1-day artifacts.
+   - `publish` (gated on `needs: [api, web, secrets, containers]`, never executed on `pull_request`) fails closed if `vars.NEXT_PUBLIC_API_URL` is empty, equals the placeholder `https://api.example.invalid`, or does not use `https://`.
+   - It then loads the exact tarballs (`docker load`, **zero rebuild**), asserts the loaded image IDs match the scanned IDs byte-for-byte, pushes immutable tags (`<branch>-<shortsha>` and `sha-<fullsha>`, **no `:latest`**) to:
      - `ghcr.io/dlsu-lscs/launchpad-api`
      - `ghcr.io/dlsu-lscs/launchpad-web`
+   - **Authoritative identifiers:** Always deploy by immutable `@sha256:` digest (validated against `^sha256:[a-f0-9]{64}$`), not by tag.
    - Attests Sigstore build provenance via `actions/attest-build-provenance` bound to each published `@sha256:` digest.
-   - Uploads `release-manifest.json` (90-day retention) binding `commitSha`, `branch`, `ciRunId`, `ciRunUrl`, both `immutableRef` digests, SBOM filenames, and the reference pilot provenance requirement.
+   - Uploads `release-manifest.json` (90-day retention) binding `environment`, `commitSha`, `branch`, `ciRunId`, `ciRunUrl`, `imageId`, `immutableRef` digests, baked `nextPublicApiUrl`, SBOM filenames, and the reference pilot provenance requirement.
 
 ## Verifying Published Artifacts
 
@@ -28,12 +31,12 @@ gh attestation verify oci://ghcr.io/dlsu-lscs/launchpad-api@sha256:<digest> \
 
 ## Reference Pilot Artifact Plan (`reference-api-dev`)
 
-Before executing live dispatch tests (`T07`), the disposable pilot target `reference-api-dev` must follow the same immutable provenance contract:
+No `reference-api` source application exists in this repository. Before executing live dispatch tests (`T07`), supply a separate disposable pilot target `reference-api-dev` following the same immutable provenance contract:
 1. Build off-VPS on GitHub Actions with `org.opencontainers.image.revision` set to the reviewed source commit SHA.
 2. Scan with pinned Trivy (`CRITICAL,HIGH`, exit non-zero on fixable vulnerabilities) and archive a CycloneDX SBOM.
-3. Publish to its dedicated GHCR repository (e.g. `ghcr.io/dlsu-lscs/<reference-repo>`) with immutable `@sha256:` digest.
+3. Publish to its dedicated GHCR repository (e.g. `ghcr.io/dlsu-lscs/<reference-repo>`) with an immutable `@sha256:` digest.
 4. Register the repository path (without tag/digest) in Launchpad's `DOKPLOY_IMAGE_REPO_MAP` and keep `REQUIRE_ARTIFACT_DIGEST=true`.
 
 ## Build-Time Web Configuration
 
-`apps/web/Dockerfile` embeds `NEXT_PUBLIC_API_URL` at build time. Configure repository variable `NEXT_PUBLIC_API_URL` per target environment (or build a dedicated environment image) before promoting `staging`/`main`; runtime env updates do not modify compiled static client bundles.
+`apps/web/Dockerfile` embeds `NEXT_PUBLIC_API_URL` at build time. Configure the GitHub repository variable `NEXT_PUBLIC_API_URL` to the finalized dev API HTTPS origin before merging PR #2 into `dev`; `publish` fails closed if it is unset, non-HTTPS, or left at the placeholder `https://api.example.invalid`. Runtime env updates do not modify compiled static client bundles.
