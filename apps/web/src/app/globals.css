@@ -19,6 +19,10 @@
   --font-sans: "Instrument Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --ease-prod: cubic-bezier(0.2, 0, 0.38, 0.9);
+  --ease-settle: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-micro: 120ms;
+  --dur-std: 180ms;
+  --dur-emphasis: 280ms;
   --sidebar-w: 248px;
   --sidebar-rail: 60px;
 
@@ -87,15 +91,29 @@ html[data-theme="dark"] {
   --danger-bg: rgba(239, 68, 68, 0.16);
   --shadow-sheet: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-overlay: 0 14px 36px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(242, 239, 231, 0.08);
-  --auth-stage-bg: #0B1424;
-  --auth-stage-line: rgba(242, 239, 231, 0.11);
-  --auth-grid-line: rgba(242, 239, 231, 0.038);
+  --horizon-base: #0F1929;
+  --horizon-ink: #F5F3ED;
+  --horizon-muted: #C5CFDF;
+  --horizon-subtle: #B7C4D7;
+  --horizon-fallback: radial-gradient(75% 65% at 96% 100%, rgba(233, 185, 73, 0.32) 0%, rgba(61, 80, 105, 0.24) 38%, rgba(15, 25, 41, 0) 72%);
+  --horizon-toggle-bg: rgba(245, 243, 237, 0.07);
+  --horizon-toggle-border: rgba(245, 243, 237, 0.14);
+  --horizon-toggle-active-bg: rgba(245, 243, 237, 0.16);
+  --horizon-toggle-active-ink: #F5F3ED;
+  --horizon-toggle-ink: #C5CFDF;
 }
 
 :root {
-  --auth-stage-bg: #172B49;
-  --auth-stage-line: rgba(245, 243, 237, 0.13);
-  --auth-grid-line: rgba(245, 243, 237, 0.045);
+  --horizon-base: #F5F3ED;
+  --horizon-ink: #172B49;
+  --horizon-muted: #3A4B63;
+  --horizon-subtle: #4A5A70;
+  --horizon-fallback: radial-gradient(75% 65% at 96% 100%, rgba(217, 165, 52, 0.26) 0%, rgba(79, 102, 136, 0.16) 40%, rgba(245, 243, 237, 0) 72%);
+  --horizon-toggle-bg: rgba(23, 43, 73, 0.05);
+  --horizon-toggle-border: rgba(23, 43, 73, 0.16);
+  --horizon-toggle-active-bg: #FCFBF8;
+  --horizon-toggle-active-ink: #172B49;
+  --horizon-toggle-ink: #43536B;
 }
 
 ::selection {
@@ -107,141 +125,93 @@ a {
   text-underline-offset: 3px;
 }
 
-.lp-auth-stage {
-  background-color: var(--auth-stage-bg);
-  background-image:
-    linear-gradient(to right, var(--auth-grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--auth-grid-line) 1px, transparent 1px);
-  background-size: 48px 48px;
-  color: #F5F3ED;
-  border-color: var(--auth-stage-line);
+/* Signal Horizon entry environment (authentication surface only) */
+.lp-horizon-surface {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background-color: var(--horizon-base);
+  background-image: var(--horizon-fallback);
+  color: var(--horizon-ink);
 }
 
-.lp-auth-stage :is(a, button):focus-visible {
-  outline: 2px solid var(--focus-on-dark);
-  outline-offset: 2px;
+.lp-horizon-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  pointer-events: none;
 }
 
-.lp-stage-btn {
-  min-height: 56px;
-  padding: 10px 10px 11px;
-  border-radius: 6px;
-  border: 1px solid rgba(245, 243, 237, 0.12);
-  border-top: 2px solid rgba(203, 215, 232, 0.22);
-  background: rgba(245, 243, 237, 0.02);
-  color: #CBD7E8;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color 150ms var(--ease-prod),
-    border-color 150ms var(--ease-prod),
-    color 150ms var(--ease-prod);
+.lp-horizon-toggle {
+  background: var(--horizon-toggle-bg);
+  border: 1px solid var(--horizon-toggle-border);
 }
 
-.lp-stage-btn:hover {
-  background: rgba(245, 243, 237, 0.07);
-  color: #F5F3ED;
+.lp-horizon-toggle-btn {
+  color: var(--horizon-toggle-ink);
+  transition: background-color var(--dur-micro) var(--ease-prod), color var(--dur-micro) var(--ease-prod);
 }
 
-.lp-stage-btn-reached {
-  border-top-color: rgba(233, 185, 73, 0.65);
-  color: #E8EEF6;
+.lp-horizon-toggle-btn:hover {
+  color: var(--horizon-ink);
 }
 
-.lp-stage-btn-active {
-  background: rgba(233, 185, 73, 0.11);
-  border-color: rgba(233, 185, 73, 0.34);
-  border-top-color: #E9B949;
-  color: #F5F3ED;
+.lp-horizon-toggle-btn[aria-pressed="true"] {
+  background: var(--horizon-toggle-active-bg);
+  color: var(--horizon-toggle-active-ink);
 }
 
-.lp-stage-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--sheet);
-  color: var(--ink-2);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background-color 140ms var(--ease-prod),
-    border-color 140ms var(--ease-prod),
-    color 140ms var(--ease-prod);
-}
-
-.lp-stage-pill:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.lp-stage-pill-active {
-  background: var(--sidebar-bg);
-  border-color: var(--sidebar-bg);
-  color: var(--sidebar-ink);
-  font-weight: 600;
-}
-
-html[data-theme="dark"] .lp-stage-pill-active {
-  background: rgba(233, 185, 73, 0.16);
-  border-color: rgba(233, 185, 73, 0.55);
-  color: #F2EFE7;
-}
-
-.lp-path-seg {
-  transition: stroke-dashoffset 240ms var(--ease-prod), opacity 180ms var(--ease-prod);
-}
-
-.lp-path-node {
-  transition: fill 180ms var(--ease-prod), stroke 180ms var(--ease-prod);
-}
-
-/* Official Google Sign-In visual treatment adapted cleanly to Apollo Light/Dark */
+/* Official Google Sign-In button adapted cleanly for Apollo Light and Dark */
 .lp-google-btn {
   background: #FFFFFF;
   color: #172B49;
   border: 1px solid #667486;
-  border-radius: 8px;
+  border-radius: 6px;
   box-shadow: 0 1px 2px rgba(23, 43, 73, 0.08);
   transition:
-    background-color 150ms var(--ease-prod),
-    border-color 150ms var(--ease-prod),
-    box-shadow 150ms var(--ease-prod),
-    transform 100ms var(--ease-prod);
+    background-color var(--dur-std) var(--ease-prod),
+    border-color var(--dur-std) var(--ease-prod),
+    transform var(--dur-micro) var(--ease-prod);
 }
 
 .lp-google-btn:hover:not(:disabled) {
-  background: #F8F7F4;
+  background: #EDF2FA;
   border-color: #172B49;
-  box-shadow: 0 2px 6px rgba(23, 43, 73, 0.12);
 }
 
 .lp-google-btn:active:not(:disabled) {
-  transform: translateY(0.5px);
-  box-shadow: 0 1px 2px rgba(23, 43, 73, 0.08);
+  transform: translateY(1px);
+}
+
+.lp-google-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
 }
 
 .lp-google-btn:disabled {
-  opacity: 0.72;
+  background: #F3F5F8;
+  color: #3A4B63;
   cursor: wait;
 }
 
 html[data-theme="dark"] .lp-google-btn {
-  background: #1C2B42;
-  color: #F2EFE7;
-  border-color: #8E9DB5;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  background: #FFFFFF;
+  color: #202124;
+  border-color: #DADCE0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
 }
 
 html[data-theme="dark"] .lp-google-btn:hover:not(:disabled) {
-  background: #243652;
-  border-color: #F2EFE7;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  background: #EDF2FA;
+  border-color: #FFFFFF;
+}
+
+html[data-theme="dark"] .lp-google-btn:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 4px;
 }
 
 html {
