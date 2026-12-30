@@ -60,6 +60,7 @@ export function AppShell({
   const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy' | 'disabled' | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
   const drawerBtnRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
 
@@ -153,7 +154,33 @@ export function AppShell({
   }, [menuOpen]);
 
   useEffect(() => {
-    if (drawerOpen) drawerCloseRef.current?.focus();
+    if (!drawerOpen) return;
+    drawerCloseRef.current?.focus();
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onTrap = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !drawerRef.current) return;
+      const focusables = Array.from(
+        drawerRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null);
+      if (focusables.length === 0) return;
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      if (e.shiftKey && (document.activeElement === first || !drawerRef.current.contains(document.activeElement))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !drawerRef.current.contains(document.activeElement))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onTrap);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', onTrap);
+    };
   }, [drawerOpen]);
 
   const displayName = principal?.fullName.replace(/\s*\(Synthetic\)\s*/i, '') ?? 'Loading session…';
@@ -205,17 +232,21 @@ export function AppShell({
   };
 
   const envLabel =
-    executorMode === 'disabled'
-      ? 'Development · Dispatch held'
-      : sessionMode === 'core-v3'
-        ? 'Development'
-        : 'Development · Fixture';
+    executorMode === null
+      ? 'Development'
+      : executorMode === 'disabled'
+        ? 'Development · Dispatch held'
+        : sessionMode === 'core-v3'
+          ? 'Development'
+          : 'Development · Fixture';
   const envDot =
-    executorMode === 'disabled'
-      ? 'var(--attn-ink)'
-      : sessionMode === 'core-v3'
-        ? 'var(--ready-ink)'
-        : 'var(--hist-ink)';
+    executorMode === null
+      ? 'var(--ink-3)'
+      : executorMode === 'disabled'
+        ? 'var(--attn-ink)'
+        : sessionMode === 'core-v3'
+          ? 'var(--ready-ink)'
+          : 'var(--hist-ink)';
 
   const showBreadcrumbs = Boolean(breadcrumbs && breadcrumbs.length >= 2);
 
@@ -426,7 +457,7 @@ export function AppShell({
   );
 
   return (
-    <div className="flex min-h-svh bg-[var(--canvas)] text-[var(--ink)]">
+    <div data-lp-shell-root className="flex min-h-svh bg-[var(--canvas)] text-[var(--ink)]">
       <a className="skip" href="#main">Skip to main content</a>
 
       <aside className="lp-sidebar sticky top-0 hidden h-svh shrink-0 flex-col md:flex" aria-label="Workspace navigation">
@@ -442,7 +473,7 @@ export function AppShell({
               drawerBtnRef.current?.focus();
             }}
           />
-          <aside className="lp-sidebar lp-drawer-in fixed inset-y-0 left-0 flex w-[min(280px,84vw)] flex-col shadow-2xl">
+          <aside ref={drawerRef} className="lp-sidebar lp-drawer-in fixed inset-y-0 left-0 flex w-[min(280px,84vw)] flex-col shadow-2xl">
             {renderSidebarBody(true)}
           </aside>
         </div>

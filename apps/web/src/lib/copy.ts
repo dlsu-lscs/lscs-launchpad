@@ -41,6 +41,10 @@ export const COPY = {
     dokploy: 'Independent review and readiness verification active',
     fixture: 'Nonproduction sandbox · Zero live infrastructure calls',
   },
+  auth: {
+    sessionUnavailable:
+      'Your session or deployment mode could not be verified. Sensitive actions are disabled until verification succeeds.',
+  },
 } as const;
 
 const AUDIT_LABELS: Readonly<Record<string, { title: string; subtitle: string; tone: 'done' | 'failed' | 'warn' | 'info' }>> = {
@@ -91,7 +95,7 @@ const AUDIT_LABELS: Readonly<Record<string, { title: string; subtitle: string; t
   },
   'intent.reconciled_confirmed_failed': {
     title: 'Execution reconciled as failed',
-    subtitle: 'Single-writer slot released after confirmed failure',
+    subtitle: 'Active release lock cleared after confirmed failure',
     tone: 'failed',
   },
   'intent.readiness_checked': {

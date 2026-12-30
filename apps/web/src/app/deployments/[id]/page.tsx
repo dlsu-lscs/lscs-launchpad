@@ -27,8 +27,10 @@ export default function DeploymentDetailPage() {
   const params = useParams<{ id: string }>();
   const [bundle, setBundle] = useState<IntentDetail | null>(null);
   const [principal, setPrincipal] = useState<SessionPrincipal | null>(null);
-  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy' | 'disabled'>('fixture');
+  const [sessionMode, setSessionMode] = useState<'fixture' | 'core-v3' | null>(null);
+  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy' | 'disabled' | 'unknown'>('unknown');
   const [readinessOverrideAllowed, setReadinessOverrideAllowed] = useState(false);
+  const [sessionUnavailable, setSessionUnavailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
@@ -42,16 +44,22 @@ export default function DeploymentDetailPage() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setSessionUnavailable(false);
     try {
       const [data, sess] = await Promise.all([
         apiFetch<IntentDetail>(`/api/v1/intents/${encodeURIComponent(params.id)}`),
         getSession().catch(() => null),
       ]);
       setBundle(data);
-      if (sess?.principal) setPrincipal(sess.principal);
-      const resolvedMode = sess?.executorMode ?? 'fixture';
+      const validSess = Boolean(sess?.authenticated && sess.principal && sess.executorMode);
+      const resolvedMode: 'fixture' | 'dokploy' | 'disabled' | 'unknown' = validSess
+        ? sess!.executorMode!
+        : 'unknown';
+      setPrincipal(validSess ? sess!.principal : null);
+      setSessionMode(validSess ? sess!.mode : null);
       setExecutorMode(resolvedMode);
-      setReadinessOverrideAllowed(Boolean(sess?.readinessOverrideAllowed));
+      setReadinessOverrideAllowed(validSess ? Boolean(sess!.readinessOverrideAllowed) : false);
+      setSessionUnavailable(!validSess);
       if (data.service) {
         setPresentKeys((prev) => {
           const next = { ...prev };
@@ -126,6 +134,7 @@ export default function DeploymentDetailPage() {
 
   const isDokploy = executorMode === 'dokploy';
   const isDisabled = executorMode === 'disabled';
+  const isUnknownMode = executorMode === 'unknown';
   const unmappedTarget = isDokploy && bundle?.targetMapped === false;
   const requiredKeys = bundle?.service?.requiredConfigKeys ?? [];
   const selectedConfigKeys = requiredKeys.filter((k) => presentKeys[k]);
@@ -134,8 +143,25 @@ export default function DeploymentDetailPage() {
   const isSelfRequester = Boolean(
     principal && intent && principal.email.toLowerCase() === intent.requestedByEmail.toLowerCase()
   );
+  const isTerminalState = Boolean(
+    intent && (intent.status === 'verified_ready' || intent.status === 'rejected' || intent.status === 'failed')
+  );
+  const canRunPreflight = Boolean(
+    principal &&
+      (principal.launchpadRoles.includes('requester') || principal.launchpadRoles.includes('admin'))
+  );
+  const canOperateRelease = Boolean(
+    principal &&
+      (principal.launchpadRoles.includes('reviewer') || principal.launchpadRoles.includes('admin'))
+  );
+  // In nonproduction fixture mode, keep Approve available during pending_review so E2E proves server-side SELF_APPROVAL_DENIED.
+  const showApproveAction = Boolean(
+    principal &&
+      !isTerminalState &&
+      (canOperateRelease || (sessionMode === 'fixture' && intent?.status === 'pending_review'))
+  );
 
-  const primaryAction: 'preflight' | 'approve' | 'dispatch' | 'reconcile' | 'readiness' | 'none' = !intent
+  const primaryAction: 'preflight' | 'approve' | 'dispatch' | 'reconcile' | 'readiness' | 'none' = !intent || isUnknownMode
     ? 'none'
     : intent.status === 'pending_review'
       ? intent.preflightPassedAt
@@ -154,13 +180,13 @@ export default function DeploymentDetailPage() {
   const guidanceText = !intent
     ? ''
     : intent.status === 'verified_ready'
-      ? 'Readiness verified for this observed service and revision. Single-writer slot is released.'
+      ? 'Readiness verified for this observed service and revision. Active release lock is cleared for future requests.'
       : intent.status === 'rejected'
         ? 'This request was rejected and cannot be dispatched.'
         : intent.status === 'failed'
           ? 'Execution was confirmed failed. Submit a new deployment request to retry.'
           : intent.status === 'unknown_reconcile'
-            ? 'Dispatch outcome is uncertain. Query executor history before reconciling the single-writer slot.'
+            ? 'Dispatch outcome is uncertain. Query executor history before reconciling the request.'
             : intent.status === 'dispatching'
               ? 'Run independent readiness verification to confirm the observed service identity and revision.'
               : intent.status === 'approved'
@@ -297,12 +323,24 @@ export default function DeploymentDetailPage() {
                   Workflow actions
                 </h2>
                 <p className="mt-1 text-[13px] text-[var(--ink-2)]">
-                  {isDokploy
-                    ? 'Immutable digest and HTTPS readiness verification are enforced before releasing the slot.'
-                    : isDisabled
-                      ? 'Preflight checks and independent review remain available while dispatch is held.'
-                      : 'Fixture executor active — zero live infrastructure calls.'}
+                  {isUnknownMode
+                    ? 'Deployment session or executor status could not be verified.'
+                    : isDokploy
+                      ? 'Immutable digest and HTTPS readiness verification are enforced before completing the release.'
+                      : isDisabled
+                        ? 'Preflight checks and independent review remain available while dispatch is held.'
+                        : 'Fixture executor active — zero live infrastructure calls.'}
                 </p>
+
+                {sessionUnavailable && (
+                  <div
+                    role="alert"
+                    className="mt-3 flex items-start gap-2.5 rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--danger-ink)]"
+                  >
+                    <FiXCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{COPY.auth.sessionUnavailable}</span>
+                  </div>
+                )}
 
                 {unmappedTarget && (
                   <div
@@ -311,12 +349,12 @@ export default function DeploymentDetailPage() {
                   >
                     <FiAlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>
-                      Dispatch blocked: service <span className="mono">{intent.serviceId}</span> has no trusted Dokploy applicationId mapping.
+                      Dispatch blocked: service <span className="mono">{intent.serviceId}</span> has no trusted target application mapping in Dokploy.
                     </span>
                   </div>
                 )}
 
-                {requiredKeys.length > 0 && (
+                {!sessionUnavailable && !isTerminalState && requiredKeys.length > 0 && canRunPreflight && (
                   <div
                     role="group"
                     aria-labelledby="preflight-keys-label"
@@ -349,84 +387,105 @@ export default function DeploymentDetailPage() {
                   </div>
                 )}
 
-                <div className="mt-4 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void runAction('Preflight', `/api/v1/intents/${intent.id}/preflight`, {
-                        presentConfigKeys: selectedConfigKeys,
-                      })
-                    }
-                    className={primaryAction === 'preflight' ? btnPrimary : btnSecondary}
-                  >
-                    Run preflight
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void runAction('Approve', `/api/v1/intents/${intent.id}/approve`, {
-                        expectedIntentSha256: intent.intentSha256,
-                        rationale:
-                          isDokploy || isDisabled
-                            ? 'Reviewed exact commit SHA and artifact digest.'
-                            : 'Reviewed exact commit SHA in nonprod portal.',
-                      })
-                    }
-                    className={primaryAction === 'approve' ? btnPrimary : btnSecondary}
-                  >
-                    Approve exact intent
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || unmappedTarget || isDisabled}
-                    onClick={() =>
-                      void runAction(
-                        isDokploy ? 'Dispatch to Dokploy' : 'Dispatch (fixture)',
-                        `/api/v1/intents/${intent.id}/dispatch`,
-                        isDokploy ? {} : { simulateOutcome: 'ok' }
-                      )
-                    }
-                    className={primaryAction === 'dispatch' ? btnPrimary : btnSecondary}
-                  >
-                    {isDokploy
-                      ? 'Dispatch to Dokploy'
-                      : isDisabled
-                        ? 'Dispatch held (security hold)'
-                        : 'Dispatch (fixture)'}
-                  </button>
-                  {!isDokploy && !isDisabled && process.env.NEXT_PUBLIC_ENABLE_FIXTURE_AUTH === 'true' && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void runAction(
-                          'Simulate timeout (fixture)',
-                          `/api/v1/intents/${intent.id}/dispatch`,
-                          { simulateOutcome: 'timeout' }
-                        )
-                      }
-                      className="inline-flex min-h-10 items-center rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3.5 text-[13px] font-semibold text-[var(--attn-ink)] transition-colors hover:brightness-95 active:translate-y-px disabled:opacity-50"
-                    >
-                      Simulate timeout (fixture)
-                    </button>
-                  )}
-                </div>
+                {isTerminalState ? (
+                  <p className="mt-4 text-[13px] text-[var(--ink-2)]">
+                    No further workflow actions are required for this{' '}
+                    {intent.status === 'verified_ready' ? 'verified' : intent.status} request.
+                  </p>
+                ) : !sessionUnavailable ? (
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {canRunPreflight && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction('Preflight', `/api/v1/intents/${intent.id}/preflight`, {
+                            presentConfigKeys: selectedConfigKeys,
+                          })
+                        }
+                        className={primaryAction === 'preflight' ? btnPrimary : btnSecondary}
+                      >
+                        Run preflight
+                      </button>
+                    )}
+                    {showApproveAction && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction('Approve', `/api/v1/intents/${intent.id}/approve`, {
+                            expectedIntentSha256: intent.intentSha256,
+                            rationale:
+                              isDokploy || isDisabled
+                                ? 'Reviewed exact commit SHA and artifact digest.'
+                                : 'Reviewed exact commit SHA in nonprod portal.',
+                          })
+                        }
+                        className={primaryAction === 'approve' ? btnPrimary : btnSecondary}
+                      >
+                        Approve exact intent
+                      </button>
+                    )}
+                    {canOperateRelease && (
+                      <button
+                        type="button"
+                        disabled={busy || unmappedTarget || isDisabled || isUnknownMode}
+                        onClick={() =>
+                          void runAction(
+                            isDokploy ? 'Dispatch to Dokploy' : 'Dispatch (fixture)',
+                            `/api/v1/intents/${intent.id}/dispatch`,
+                            isDokploy ? {} : { simulateOutcome: 'ok' }
+                          )
+                        }
+                        className={primaryAction === 'dispatch' ? btnPrimary : btnSecondary}
+                      >
+                        {isDokploy
+                          ? 'Dispatch to Dokploy'
+                          : isDisabled
+                            ? 'Dispatch held (security hold)'
+                            : 'Dispatch (fixture)'}
+                      </button>
+                    )}
+                    {canOperateRelease &&
+                      executorMode === 'fixture' &&
+                      process.env.NEXT_PUBLIC_ENABLE_FIXTURE_AUTH === 'true' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(
+                              'Simulate timeout (fixture)',
+                              `/api/v1/intents/${intent.id}/dispatch`,
+                              { simulateOutcome: 'timeout' }
+                            )
+                          }
+                          className="inline-flex min-h-10 items-center rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3.5 text-[13px] font-semibold text-[var(--attn-ink)] transition-colors hover:brightness-95 active:translate-y-px disabled:opacity-50"
+                        >
+                          Simulate timeout (fixture)
+                        </button>
+                      )}
+                  </div>
+                ) : null}
 
-                {intent.status === 'unknown_reconcile' && (
+                {!sessionUnavailable && !isTerminalState && !canOperateRelease && (
+                  <p className="mt-3 text-[12.5px] text-[var(--ink-3)]">
+                    Approval, dispatch, reconciliation, and readiness verification require an independent reviewer or admin role.
+                  </p>
+                )}
+
+                {!sessionUnavailable && canOperateRelease && intent.status === 'unknown_reconcile' && (
                   <div className="lp-animate-in mt-4 rounded-lg border border-[var(--attn-border)] bg-[var(--attn-bg)] p-4">
                     <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--attn-ink)]">
                       <FiAlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>Reconciliation required — blind retry blocked</span>
+                      <span>Reconciliation required before retrying dispatch</span>
                     </div>
                     <p className="mt-1 text-[12.5px] text-[var(--ink-2)]">
-                      Previous dispatch timed out or returned an ambiguous status. Query executor history before reconciling the single-writer slot.
+                      Previous dispatch timed out or returned an ambiguous status. Query executor history before reconciling this request.
                     </p>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={busy || unmappedTarget || isDisabled}
+                        disabled={busy || unmappedTarget || isDisabled || isUnknownMode}
                         onClick={() => void handleReconcileLookup()}
                         className={btnSecondary}
                       >
@@ -478,7 +537,7 @@ export default function DeploymentDetailPage() {
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button
                         type="button"
-                        disabled={busy || isDisabled || (isDokploy && !reconcileExternalId.trim())}
+                        disabled={busy || isDisabled || isUnknownMode || (isDokploy && !reconcileExternalId.trim())}
                         onClick={() =>
                           void runAction(
                             'Reconcile (confirmed running)',
@@ -498,7 +557,7 @@ export default function DeploymentDetailPage() {
                       </button>
                       <button
                         type="button"
-                        disabled={busy || isDisabled}
+                        disabled={busy || isDisabled || isUnknownMode}
                         onClick={() =>
                           void runAction(
                             'Reconcile (confirmed failed)',
@@ -517,7 +576,7 @@ export default function DeploymentDetailPage() {
                   </div>
                 )}
 
-                {intent.status === 'dispatching' && (
+                {!sessionUnavailable && canOperateRelease && intent.status === 'dispatching' && (
                   <div className="lp-animate-in mt-4 rounded-lg border border-[var(--hist-border)] bg-[var(--hist-bg)] p-4">
                     <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--ink)]">
                       <FiShield className="h-4 w-4 shrink-0 text-[var(--hist-ink)]" aria-hidden="true" />
@@ -525,7 +584,7 @@ export default function DeploymentDetailPage() {
                     </div>
                     <p className="mt-1 text-[12.5px] text-[var(--ink-2)]">
                       Checks TLS, JSON readiness payload, service identity, expected commit revision
-                      {intent.artifactDigest ? ', and artifact digest' : ''} before releasing the single-writer slot.
+                      {intent.artifactDigest ? ', and artifact digest' : ''} before marking this request ready.
                     </p>
                     <div className="mt-3 flex flex-wrap items-end gap-2">
                       {readinessOverrideAllowed ? (
@@ -711,7 +770,7 @@ export default function DeploymentDetailPage() {
                                 {rc.classification}
                               </span>
                               <span className="text-[var(--ink-3)]">
-                                · {rc.tlsVerified ? 'TLS verified' : 'HTTP loopback / no TLS'}
+                                · {rc.tlsVerified ? 'HTTPS verified' : 'Local HTTP verification'}
                                 {rc.httpStatus !== null ? ` · HTTP ${rc.httpStatus}` : ''}
                               </span>
                             </div>

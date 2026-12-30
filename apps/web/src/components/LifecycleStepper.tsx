@@ -18,7 +18,7 @@ export function LifecycleStepper({
 }: {
   intent: DeploymentIntent;
   executions: DeploymentExecution[];
-  executorMode: 'fixture' | 'dokploy' | 'disabled';
+  executorMode: 'fixture' | 'dokploy' | 'disabled' | 'unknown';
 }) {
   const preflightDone = Boolean(intent.preflightPassedAt);
   const preflightFailed = intent.preflightReport !== null && !intent.preflightReport.ok;
