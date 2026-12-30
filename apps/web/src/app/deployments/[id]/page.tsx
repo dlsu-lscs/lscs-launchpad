@@ -6,18 +6,21 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   FiAlertTriangle,
   FiCheckCircle,
+  FiChevronLeft,
   FiChevronRight,
   FiInfo,
-  FiPauseCircle,
+  FiLock,
   FiShield,
   FiXCircle,
 } from 'react-icons/fi';
 import { AppShell } from '@/components/AppShell';
 import { CopyButton } from '@/components/CopyButton';
 import { LifecycleStepper } from '@/components/LifecycleStepper';
+import { StatusMark } from '@/components/StatusMark';
 import { StatusPill } from '@/components/StatusPill';
 import { apiFetch, ApiError, getSession } from '@/lib/api';
-import { formatShortTimestamp, formatTimelineTimestamp } from '@/lib/format';
+import { COPY, describeAuditEvent } from '@/lib/copy';
+import { formatTimelineTimestamp } from '@/lib/format';
 import type { IntentDetail, ReconcileLookupResult, SessionPrincipal } from '@/lib/api';
 
 export default function DeploymentDetailPage() {
@@ -132,7 +135,6 @@ export default function DeploymentDetailPage() {
     principal && intent && principal.email.toLowerCase() === intent.requestedByEmail.toLowerCase()
   );
 
-  // Determine the calm primary emphasis strictly from authoritative server state
   const primaryAction: 'preflight' | 'approve' | 'dispatch' | 'reconcile' | 'readiness' | 'none' = !intent
     ? 'none'
     : intent.status === 'pending_review'
@@ -152,24 +154,24 @@ export default function DeploymentDetailPage() {
   const guidanceText = !intent
     ? ''
     : intent.status === 'verified_ready'
-      ? 'Deployment verified. Service identity, revision, and readiness passed; single-writer slot is released.'
+      ? 'Readiness verified for this observed service and revision. Single-writer slot is released.'
       : intent.status === 'rejected'
-        ? 'This deployment intent was rejected and cannot be dispatched.'
+        ? 'This request was rejected and cannot be dispatched.'
         : intent.status === 'failed'
-          ? 'Execution was confirmed failed. Create a new deployment intent to retry.'
+          ? 'Execution was confirmed failed. Submit a new deployment request to retry.'
           : intent.status === 'unknown_reconcile'
             ? 'Dispatch outcome is uncertain. Query executor history before reconciling the single-writer slot.'
             : intent.status === 'dispatching'
-              ? 'Run independent readiness verification to confirm service identity and revision.'
+              ? 'Run independent readiness verification to confirm the observed service identity and revision.'
               : intent.status === 'approved'
                 ? isDisabled
-                  ? 'Approved and locked. Automated dispatch is held under the active security hold.'
-                  : 'Exact intent hash approved. Ready for governed dispatch.'
+                  ? COPY.hold.approvedNote
+                  : 'Exact request hash approved. Ready for governed dispatch.'
                 : !intent.preflightPassedAt
-                  ? 'Run preflight checks to confirm configuration keys and route eligibility before approval.'
+                  ? 'Run preflight checks to verify configuration key names and route eligibility before approval.'
                   : isSelfRequester
-                    ? 'Awaiting independent reviewer approval. Self-approval is blocked server-side.'
-                    : 'Preflight passed. Review the exact commit SHA and approve to unlock dispatch.';
+                    ? 'Awaiting an independent reviewer. Self-approval is blocked server-side.'
+                    : 'Preflight passed. Review the full commit SHA and image digest before approving.';
 
   const btnPrimary =
     'lp-btn-primary inline-flex min-h-10 items-center rounded-md px-3.5 text-[13px] font-semibold transition-all disabled:opacity-50';
@@ -184,18 +186,31 @@ export default function DeploymentDetailPage() {
         { label: intent ? `${intent.serviceId} · ${intent.commitSha.slice(0, 7)}` : params.id.slice(0, 8) },
       ]}
     >
+      <Link
+        href="/deployments"
+        className="mb-4 inline-flex items-center gap-1 text-[13.5px] text-[var(--ink-2)] transition-colors hover:text-[var(--ink)]"
+      >
+        <FiChevronLeft className="h-4 w-4" aria-hidden="true" />
+        Deployments
+      </Link>
+
       {loading && (
         <div className="space-y-4" role="status" aria-live="polite">
-          <span className="sr-only">Loading intent…</span>
-          <div className="h-8 w-64 rounded bg-[var(--well)]" />
-          <div className="h-16 rounded border border-[var(--line)] bg-[var(--sheet)]" />
-          <div className="h-44 rounded-lg border border-[var(--line)] bg-[var(--sheet)]" />
+          <span className="sr-only">Loading deployment request…</span>
+          <div className="h-10 w-64 rounded bg-[var(--well)]" />
+          <div className="h-36 rounded-xl border border-[var(--line)] bg-[var(--sheet)]" />
+          <div className="grid gap-5 lg:grid-cols-[minmax(0,1.45fr)_340px]">
+            <div className="h-72 rounded-xl border border-[var(--line)] bg-[var(--sheet)]" />
+            <div className="h-72 rounded-xl border border-[var(--line)] bg-[var(--sheet)]" />
+          </div>
         </div>
       )}
 
       {!loading && error && (
-        <div className="lp-sheet p-6" role="alert">
-          <div className="text-[14px] font-semibold text-[var(--danger-ink)]">Could not load deployment</div>
+        <div className="lp-sheet rounded-xl p-6" role="alert">
+          <div className="text-[14px] font-semibold text-[var(--danger-ink)]">
+            Could not load deployment
+          </div>
           <p className="mt-1 text-[13px] text-[var(--ink-2)]">{error}</p>
           <Link
             href="/deployments"
@@ -207,524 +222,587 @@ export default function DeploymentDetailPage() {
       )}
 
       {!loading && bundle && intent && (
-        <div className="space-y-7">
-          {/* Header & Identity */}
-          <div className="space-y-4 border-b border-[var(--line)] pb-6">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h1 className="text-[24px] font-bold leading-tight tracking-[-0.02em] text-[var(--ink)]">
-                    {intent.summary}
-                  </h1>
-                  <StatusPill status={intent.status} />
-                </div>
-                <p className="mt-1.5 text-[13px] text-[var(--ink-2)]">
-                  <Link
-                    href={`/services/${intent.serviceId}`}
-                    className="mono font-medium text-[var(--ink)] hover:underline"
-                  >
-                    {intent.serviceId}
-                  </Link>{' '}
-                  · <span className="capitalize">{intent.environment}</span> ·{' '}
-                  <span className="mono">rev {intent.commitSha.slice(0, 7)}</span> · Requested{' '}
-                  <span className="tabular-nums" title={intent.createdAt}>
-                    {formatShortTimestamp(intent.createdAt)}
-                  </span>
-                </p>
-              </div>
-              <div className="flex items-center gap-2 rounded-md border border-[var(--line)] bg-[var(--well)] px-2.5 py-1.5">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)]">
-                  Hash
-                </span>
-                <span className="mono text-[12px] text-[var(--ink)]">
-                  {intent.intentSha256.slice(0, 12)}…
-                </span>
-                <CopyButton value={intent.intentSha256} label="intent SHA-256" />
-              </div>
-            </div>
-
-            {/* Authoritative 5-stage lifecycle rail */}
-            <LifecycleStepper
-              intent={intent}
-              executions={bundle.executions}
-              executorMode={executorMode}
-            />
+        <div className="space-y-6">
+          {/* Header */}
+          <div>
+            <h1 className="text-[28px] font-semibold leading-[1.12] tracking-[-0.03em] text-[var(--ink)] sm:text-[34px]">
+              {intent.summary}
+            </h1>
+            <p className="mt-2 text-[14px] text-[var(--ink-2)]">
+              <Link
+                href={`/services/${intent.serviceId}`}
+                className="font-medium text-[var(--ink)] hover:underline"
+              >
+                {bundle.service?.name ?? intent.serviceId}
+              </Link>{' '}
+              · <span className="capitalize">{intent.environment}</span> ·{' '}
+              <span className="mono text-[13px]">rev {intent.commitSha.slice(0, 7)}</span>
+            </p>
           </div>
 
-          {/* Workflow Actions & Role-Aware Next Step */}
-          <section className="lp-sheet p-5" aria-labelledby="workflow-actions-heading">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 id="workflow-actions-heading" className="text-[14px] font-semibold text-[var(--ink)]">
+          {/* Release progress card (V2 layout with connected StatusMark nodes) */}
+          <section
+            aria-label="Release progress overview"
+            className="overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--sheet)]"
+          >
+            <div className="px-5 py-6 md:px-7">
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink)]">
+                  Release progress
+                </h2>
+                <StatusPill status={intent.status} />
+              </div>
+              <LifecycleStepper
+                intent={intent}
+                executions={bundle.executions}
+                executorMode={executorMode}
+              />
+            </div>
+
+            {isDisabled ? (
+              <div
+                role="alert"
+                className="flex items-start gap-3 border-t border-[var(--line)] bg-[var(--well)]/80 px-5 py-4 md:px-7"
+              >
+                <FiLock className="mt-0.5 h-5 w-5 shrink-0 text-[var(--attn-ink)]" aria-hidden="true" />
+                <div>
+                  <p className="text-[13.5px] font-semibold text-[var(--ink)]">
+                    {COPY.hold.bannerTitle}
+                  </p>
+                  <p className="mt-0.5 text-[13px] leading-relaxed text-[var(--ink-2)]">
+                    {COPY.hold.actionHoldNotice}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-start gap-2.5 border-t border-[var(--line)] bg-[var(--well)]/70 px-5 py-3.5 text-[13px] text-[var(--ink-2)] md:px-7">
+                <FiInfo className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-3)]" aria-hidden="true" />
+                <span>{guidanceText}</span>
+              </div>
+            )}
+          </section>
+
+          {/* Two-column body: Actions + Activity/Evidence | Full Request details */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.45fr)_340px]">
+            <div className="space-y-5">
+              {/* Workflow actions */}
+              <section
+                className="rounded-xl border border-[var(--line)] bg-[var(--sheet)] p-5 md:p-6"
+                aria-labelledby="workflow-actions-heading"
+              >
+                <h2
+                  id="workflow-actions-heading"
+                  className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink)]"
+                >
                   Workflow actions
                 </h2>
-                <p className="mt-0.5 text-[12.5px] text-[var(--ink-2)]">
+                <p className="mt-1 text-[13px] text-[var(--ink-2)]">
                   {isDokploy
-                    ? 'Dokploy executor active — immutable digest and HTTPS readiness enforced.'
+                    ? 'Immutable digest and HTTPS readiness verification are enforced before releasing the slot.'
                     : isDisabled
-                      ? 'Dokploy security hold active — preflight, review, and audit remain available.'
+                      ? 'Preflight checks and independent review remain available while dispatch is held.'
                       : 'Fixture executor active — zero live infrastructure calls.'}
                 </p>
-              </div>
-            </div>
 
-            {/* Calm contextual guidance bar */}
-            <div className="mt-3.5 flex items-start gap-2.5 rounded-md border border-[var(--line)] bg-[var(--well)] px-3.5 py-2.5 text-[13px] text-[var(--ink-2)]">
-              <FiInfo className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-3)]" aria-hidden="true" />
-              <span>{guidanceText}</span>
-            </div>
-
-            {isDisabled && (
-              <div
-                role="alert"
-                className="mt-3 flex items-start gap-2.5 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--attn-ink)]"
-              >
-                <FiPauseCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>
-                  Automated deployment dispatch and reconciliation are disabled under the active Dokploy security hold. Preflight, approval, and audit records remain available; dispatch-dependent readiness transitions remain held.
-                </span>
-              </div>
-            )}
-
-            {unmappedTarget && (
-              <div
-                role="alert"
-                className="mt-3 flex items-start gap-2.5 rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--danger-ink)]"
-              >
-                <FiAlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>
-                  Dispatch blocked: service <span className="mono">{intent.serviceId}</span> has no trusted Dokploy applicationId mapping.
-                </span>
-              </div>
-            )}
-
-            {requiredKeys.length > 0 && (
-              <div
-                role="group"
-                aria-labelledby="preflight-keys-label"
-                className="mt-3.5 rounded-md border border-[var(--line)] bg-[var(--canvas)] p-3"
-              >
-                <div
-                  id="preflight-keys-label"
-                  className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-3)]"
-                >
-                  Preflight config key names present (values never read)
-                </div>
-                <div className="mt-2 flex flex-wrap gap-4">
-                  {requiredKeys.map((key) => (
-                    <label key={key} className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-[var(--ink)]">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(presentKeys[key])}
-                        onChange={(e) =>
-                          setPresentKeys((prev) => ({ ...prev, [key]: e.target.checked }))
-                        }
-                        className="h-4 w-4 rounded border-[var(--line-strong)]"
-                      />
-                      <span className="mono">{key}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="mt-4 flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void runAction('Preflight', `/api/v1/intents/${intent.id}/preflight`, {
-                    presentConfigKeys: selectedConfigKeys,
-                  })
-                }
-                className={primaryAction === 'preflight' ? btnPrimary : btnSecondary}
-              >
-                Run preflight
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void runAction('Approve', `/api/v1/intents/${intent.id}/approve`, {
-                    expectedIntentSha256: intent.intentSha256,
-                    rationale: isDokploy || isDisabled
-                      ? 'Reviewed exact commit SHA and artifact digest.'
-                      : 'Reviewed exact commit SHA in nonprod portal.',
-                  })
-                }
-                className={primaryAction === 'approve' ? btnPrimary : btnSecondary}
-              >
-                Approve exact intent
-              </button>
-              <button
-                type="button"
-                disabled={busy || unmappedTarget || isDisabled}
-                onClick={() =>
-                  void runAction(
-                    isDokploy ? 'Dispatch to Dokploy' : 'Dispatch (fixture)',
-                    `/api/v1/intents/${intent.id}/dispatch`,
-                    isDokploy ? {} : { simulateOutcome: 'ok' }
-                  )
-                }
-                className={primaryAction === 'dispatch' ? btnPrimary : btnSecondary}
-              >
-                {isDokploy ? 'Dispatch to Dokploy' : isDisabled ? 'Dispatch held (security hold)' : 'Dispatch (fixture)'}
-              </button>
-              {!isDokploy && !isDisabled && process.env.NEXT_PUBLIC_ENABLE_FIXTURE_AUTH === 'true' && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(
-                      'Simulate timeout (fixture)',
-                      `/api/v1/intents/${intent.id}/dispatch`,
-                      { simulateOutcome: 'timeout' }
-                    )
-                  }
-                  className="inline-flex min-h-10 items-center rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3.5 text-[13px] font-semibold text-[var(--attn-ink)] transition-colors hover:brightness-95 active:translate-y-px disabled:opacity-50"
-                >
-                  Simulate timeout (fixture)
-                </button>
-              )}
-            </div>
-
-            {intent.status === 'unknown_reconcile' && (
-              <div className="lp-animate-in mt-4 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] p-4">
-                <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--attn-ink)]">
-                  <FiAlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Reconciliation required — blind retry blocked</span>
-                </div>
-                <p className="mt-1 text-[12.5px] text-[var(--ink-2)]">
-                  Previous dispatch timed out or returned an ambiguous status. Query executor history before reconciling the single-writer slot.
-                </p>
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busy || unmappedTarget || isDisabled}
-                    onClick={() => void handleReconcileLookup()}
-                    className={btnSecondary}
+                {unmappedTarget && (
+                  <div
+                    role="alert"
+                    className="mt-3 flex items-start gap-2.5 rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--danger-ink)]"
                   >
-                    {isDokploy ? 'Query Dokploy history' : isDisabled ? 'History lookup held' : 'Query fixture history'}
-                  </button>
-                  {lookupResult && (
-                    <span className="mono text-[12px] text-[var(--ink-2)]">
-                      {lookupResult.found
-                        ? `Matched ${lookupResult.externalDeploymentId ?? 'execution'} (${lookupResult.status ?? 'unknown'})`
-                        : `No match for corr ${lookupResult.correlationId.slice(0, 8)}`}
+                    <FiAlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      Dispatch blocked: service <span className="mono">{intent.serviceId}</span> has no trusted Dokploy applicationId mapping.
                     </span>
-                  )}
-                </div>
-                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="reconcileExternalId" className="block text-[12px] font-semibold text-[var(--ink)]">
-                      External deployment ID{isDokploy ? ' (required to confirm running)' : ''}
-                    </label>
-                    <input
-                      id="reconcileExternalId"
-                      value={reconcileExternalId}
-                      onChange={(e) => setReconcileExternalId(e.target.value)}
-                      placeholder="Populated by executor history lookup"
-                      className="mono mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3 text-[12.5px] text-[var(--ink)]"
-                    />
                   </div>
-                  <div>
-                    <label htmlFor="reconcileNote" className="block text-[12px] font-semibold text-[var(--ink)]">
-                      Reconciliation note
-                    </label>
-                    <input
-                      id="reconcileNote"
-                      value={reconcileNote}
-                      onChange={(e) => setReconcileNote(e.target.value)}
-                      className="mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3 text-[13px] text-[var(--ink)]"
-                    />
-                  </div>
-                </div>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={busy || isDisabled || (isDokploy && !reconcileExternalId.trim())}
-                    onClick={() =>
-                      void runAction('Reconcile (confirmed running)', `/api/v1/intents/${intent.id}/reconcile`, {
-                        resolution: 'confirmed_running',
-                        ...(reconcileExternalId.trim() ? { externalDeploymentId: reconcileExternalId.trim() } : {}),
-                        note: reconcileNote.trim(),
-                      })
-                    }
-                    className={btnPrimary}
-                  >
-                    Confirm running
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || isDisabled}
-                    onClick={() =>
-                      void runAction('Reconcile (confirmed failed)', `/api/v1/intents/${intent.id}/reconcile`, {
-                        resolution: 'confirmed_failed',
-                        note: reconcileNote.trim(),
-                      })
-                    }
-                    className={btnSecondary}
-                  >
-                    Confirm failed
-                  </button>
-                </div>
-              </div>
-            )}
+                )}
 
-            {intent.status === 'dispatching' && (
-              <div className="lp-animate-in mt-4 rounded-md border border-[var(--hist-border)] bg-[var(--hist-bg)] p-4">
-                <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--ink)]">
-                  <FiShield className="h-4 w-4 shrink-0 text-[var(--hist-ink)]" aria-hidden="true" />
-                  <span>Independent readiness verification</span>
-                </div>
-                <p className="mt-1 text-[12.5px] text-[var(--ink-2)]">
-                  Checks TLS, JSON readiness payload, service identity, expected commit revision{intent.artifactDigest ? ', and artifact digest' : ''} before releasing the single-writer slot.
-                </p>
-                <div className="mt-3 flex flex-wrap items-end gap-2">
-                  {readinessOverrideAllowed ? (
-                    <div className="min-w-[240px] flex-1">
-                      <label htmlFor="targetUrl" className="block text-[12px] font-semibold text-[var(--ink)]">
-                        Target URL (optional loopback test override)
-                      </label>
-                      <input
-                        id="targetUrl"
-                        value={targetUrl}
-                        onChange={(e) => setTargetUrl(e.target.value)}
-                        placeholder="Default: service FQDN policy"
-                        className="mono mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3 text-[12.5px] text-[var(--ink)]"
-                      />
+                {requiredKeys.length > 0 && (
+                  <div
+                    role="group"
+                    aria-labelledby="preflight-keys-label"
+                    className="mt-4 rounded-lg border border-[var(--line)] bg-[var(--well)]/60 p-3.5"
+                  >
+                    <div
+                      id="preflight-keys-label"
+                      className="text-[12px] font-medium text-[var(--ink-2)]"
+                    >
+                      Preflight configuration key names present (values never read)
                     </div>
-                  ) : (
-                    bundle.service && (
-                      <div className="mono min-w-[240px] flex-1 rounded-md border border-[var(--line)] bg-[var(--sheet)] px-3 py-2 text-[12.5px] text-[var(--ink-2)]">
-                        https://{bundle.service.fqdnPolicy}{bundle.service.readinessPath}
-                      </div>
-                    )
-                  )}
+                    <div className="mt-2.5 flex flex-wrap gap-4">
+                      {requiredKeys.map((key) => (
+                        <label
+                          key={key}
+                          className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-[var(--ink)]"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(presentKeys[key])}
+                            onChange={(e) =>
+                              setPresentKeys((prev) => ({ ...prev, [key]: e.target.checked }))
+                            }
+                            className="h-4 w-4 rounded border-[var(--line-strong)]"
+                          />
+                          <span className="mono">{key}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-4 flex flex-wrap gap-2">
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() =>
+                      void runAction('Preflight', `/api/v1/intents/${intent.id}/preflight`, {
+                        presentConfigKeys: selectedConfigKeys,
+                      })
+                    }
+                    className={primaryAction === 'preflight' ? btnPrimary : btnSecondary}
+                  >
+                    Run preflight
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void runAction('Approve', `/api/v1/intents/${intent.id}/approve`, {
+                        expectedIntentSha256: intent.intentSha256,
+                        rationale:
+                          isDokploy || isDisabled
+                            ? 'Reviewed exact commit SHA and artifact digest.'
+                            : 'Reviewed exact commit SHA in nonprod portal.',
+                      })
+                    }
+                    className={primaryAction === 'approve' ? btnPrimary : btnSecondary}
+                  >
+                    Approve exact intent
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || unmappedTarget || isDisabled}
+                    onClick={() =>
                       void runAction(
-                        'Verify readiness',
-                        `/api/v1/intents/${intent.id}/verify-readiness`,
-                        readinessOverrideAllowed && targetUrl.trim() ? { targetUrl: targetUrl.trim() } : {}
+                        isDokploy ? 'Dispatch to Dokploy' : 'Dispatch (fixture)',
+                        `/api/v1/intents/${intent.id}/dispatch`,
+                        isDokploy ? {} : { simulateOutcome: 'ok' }
                       )
                     }
-                    className={btnPrimary}
+                    className={primaryAction === 'dispatch' ? btnPrimary : btnSecondary}
                   >
-                    Verify readiness
+                    {isDokploy
+                      ? 'Dispatch to Dokploy'
+                      : isDisabled
+                        ? 'Dispatch held (security hold)'
+                        : 'Dispatch (fixture)'}
                   </button>
-                </div>
-              </div>
-            )}
-
-            {actionMsg && (
-              <div
-                role={actionMsg.tone === 'err' ? 'alert' : 'status'}
-                className={`lp-animate-in mt-3.5 flex items-start gap-2 rounded-md border px-3.5 py-2.5 text-[13px] ${
-                  actionMsg.tone === 'err'
-                    ? 'border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-ink)]'
-                    : 'border-[var(--ready-border)] bg-[var(--ready-bg)] text-[var(--ready-ink)]'
-                }`}
-              >
-                {actionMsg.tone === 'err' ? (
-                  <FiXCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                ) : (
-                  <FiCheckCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                )}
-                <span>{actionMsg.text}</span>
-              </div>
-            )}
-          </section>
-
-          {/* Specification & Cryptographic Identity Strip (hairline, zero nested cards) */}
-          <section aria-labelledby="spec-heading">
-            <h2
-              id="spec-heading"
-              className="border-b border-[var(--ink)] pb-2 text-[13px] font-semibold tracking-[-0.01em] text-[var(--ink)]"
-            >
-              Intent specification
-            </h2>
-            <dl className="grid grid-cols-1 divide-y divide-[var(--line)] border-b border-[var(--line)] text-[13px] sm:grid-cols-2 lg:grid-cols-4 sm:divide-y-0 sm:gap-x-6">
-              <div className="py-3.5 sm:border-b sm:border-[var(--line)] lg:border-b-0">
-                <dt className="text-[11.5px] font-medium text-[var(--ink-3)]">Commit SHA</dt>
-                <dd className="mt-1 flex items-center justify-between gap-2">
-                  <span className="mono truncate text-[12.5px] text-[var(--ink)]" title={intent.commitSha}>
-                    {intent.commitSha.slice(0, 12)}…
-                  </span>
-                  <CopyButton value={intent.commitSha} label="commit SHA" />
-                </dd>
-              </div>
-              <div className="py-3.5 sm:border-b sm:border-[var(--line)] lg:border-b-0">
-                <dt className="text-[11.5px] font-medium text-[var(--ink-3)]">Artifact digest</dt>
-                <dd className="mt-1 flex items-center justify-between gap-2">
-                  <span
-                    className="mono truncate text-[12.5px] text-[var(--ink)]"
-                    title={intent.artifactDigest ?? 'None provided'}
-                  >
-                    {intent.artifactDigest ? `${intent.artifactDigest.slice(0, 18)}…` : 'None'}
-                  </span>
-                  {intent.artifactDigest && (
-                    <CopyButton value={intent.artifactDigest} label="artifact digest" />
+                  {!isDokploy && !isDisabled && process.env.NEXT_PUBLIC_ENABLE_FIXTURE_AUTH === 'true' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction(
+                          'Simulate timeout (fixture)',
+                          `/api/v1/intents/${intent.id}/dispatch`,
+                          { simulateOutcome: 'timeout' }
+                        )
+                      }
+                      className="inline-flex min-h-10 items-center rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3.5 text-[13px] font-semibold text-[var(--attn-ink)] transition-colors hover:brightness-95 active:translate-y-px disabled:opacity-50"
+                    >
+                      Simulate timeout (fixture)
+                    </button>
                   )}
-                </dd>
-              </div>
-              <div className="py-3.5">
-                <dt className="text-[11.5px] font-medium text-[var(--ink-3)]">Requester</dt>
-                <dd className="mt-1 truncate text-[13px] text-[var(--ink)]" title={intent.requestedByEmail}>
-                  {intent.requestedByEmail}
-                </dd>
-              </div>
-              <div className="py-3.5">
-                <dt className="text-[11.5px] font-medium text-[var(--ink-3)]">Approved by</dt>
-                <dd className="mt-1 truncate text-[13px] text-[var(--ink)]" title={intent.approvedByEmail ?? ''}>
-                  {intent.approvedByEmail ?? 'Pending review'}
-                </dd>
-              </div>
-            </dl>
-          </section>
+                </div>
 
-          {/* Executions */}
-          {bundle.executions.length > 0 && (
-            <section aria-label="Executions">
-              <h2 className="border-b border-[var(--ink)] pb-2 text-[13px] font-semibold tracking-[-0.01em] text-[var(--ink)]">
-                Executions ({bundle.executions.length})
-              </h2>
-              <ul>
-                {bundle.executions.map((ex) => (
-                  <li
-                    key={ex.id}
-                    className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--line)] px-1 py-3.5 text-[13px]"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="mono font-semibold text-[var(--ink)]">{ex.outcome}</span>
-                        <span className="text-[12px] text-[var(--ink-3)]">
-                          ({ex.executorMode})
+                {intent.status === 'unknown_reconcile' && (
+                  <div className="lp-animate-in mt-4 rounded-lg border border-[var(--attn-border)] bg-[var(--attn-bg)] p-4">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--attn-ink)]">
+                      <FiAlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Reconciliation required — blind retry blocked</span>
+                    </div>
+                    <p className="mt-1 text-[12.5px] text-[var(--ink-2)]">
+                      Previous dispatch timed out or returned an ambiguous status. Query executor history before reconciling the single-writer slot.
+                    </p>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busy || unmappedTarget || isDisabled}
+                        onClick={() => void handleReconcileLookup()}
+                        className={btnSecondary}
+                      >
+                        {isDokploy
+                          ? 'Query Dokploy history'
+                          : isDisabled
+                            ? 'History lookup held'
+                            : 'Query fixture history'}
+                      </button>
+                      {lookupResult && (
+                        <span className="mono text-[12px] text-[var(--ink-2)]">
+                          {lookupResult.found
+                            ? `Matched ${lookupResult.externalDeploymentId ?? 'execution'} (${lookupResult.status ?? 'unknown'})`
+                            : `No match for corr ${lookupResult.correlationId.slice(0, 8)}`}
                         </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="mono text-[12px] text-[var(--ink-2)]">
-                            corr {ex.correlationId.slice(0, 8)}
-                          </span>
-                          <CopyButton value={ex.correlationId} label="correlation ID" />
-                        </span>
-                        {ex.externalDeploymentId && (
-                          <span className="mono text-[12px] text-[var(--ink-2)]">
-                            ext:{ex.externalDeploymentId}
-                          </span>
-                        )}
-                      </div>
-                      {ex.reconciliationNote && (
-                        <div className="text-[12px] text-[var(--ink-2)]">
-                          Reconciled: {ex.reconciliationNote}
-                        </div>
-                      )}
-                      {ex.errorSummary && (
-                        <div className="text-[12px] text-[var(--danger-ink)]">
-                          {ex.errorCode ? `${ex.errorCode}: ` : ''}{ex.errorSummary}
-                        </div>
                       )}
                     </div>
-                    <span
-                      className="mono shrink-0 text-[12px] text-[var(--ink-3)] tabular-nums"
-                      title={ex.createdAt}
-                    >
-                      {formatTimelineTimestamp(ex.createdAt)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {/* Readiness checks */}
-          {bundle.readinessChecks.length > 0 && (
-            <section aria-label="Readiness checks">
-              <h2 className="border-b border-[var(--ink)] pb-2 text-[13px] font-semibold tracking-[-0.01em] text-[var(--ink)]">
-                Readiness checks ({bundle.readinessChecks.length})
-              </h2>
-              <ul>
-                {bundle.readinessChecks.map((rc) => {
-                  const ok = rc.classification === 'verified_ready';
-                  return (
-                    <li
-                      key={rc.id}
-                      className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--line)] px-1 py-3.5 text-[13px]"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {ok ? (
-                            <FiCheckCircle className="h-3.5 w-3.5 shrink-0 text-[var(--ready-ink)]" aria-hidden="true" />
-                          ) : (
-                            <FiAlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--attn-ink)]" aria-hidden="true" />
-                          )}
-                          <span className="mono font-semibold text-[var(--ink)]">{rc.classification}</span>
-                          <span className="text-[12px] text-[var(--ink-3)]">
-                            · {rc.tlsVerified ? 'TLS verified' : 'HTTP loopback / no TLS'}
-                            {rc.httpStatus !== null ? ` · HTTP ${rc.httpStatus}` : ''}
-                          </span>
-                        </div>
-                        <div className="text-[12.5px] text-[var(--ink-2)]">{rc.detail}</div>
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="reconcileExternalId"
+                          className="block text-[12px] font-semibold text-[var(--ink)]"
+                        >
+                          External deployment ID{isDokploy ? ' (required to confirm running)' : ''}
+                        </label>
+                        <input
+                          id="reconcileExternalId"
+                          value={reconcileExternalId}
+                          onChange={(e) => setReconcileExternalId(e.target.value)}
+                          placeholder="Populated by executor history lookup"
+                          className="mono mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3 text-[12.5px] text-[var(--ink)]"
+                        />
                       </div>
-                      <span
-                        className="mono shrink-0 text-[12px] text-[var(--ink-3)] tabular-nums"
-                        title={rc.checkedAt}
-                      >
-                        {formatTimelineTimestamp(rc.checkedAt)}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
-
-          {/* Chronological Audit Trail */}
-          <section aria-label="Audit trail">
-            <h2 className="border-b border-[var(--ink)] pb-2 text-[13px] font-semibold tracking-[-0.01em] text-[var(--ink)]">
-              Audit trail ({bundle.auditEvents.length})
-            </h2>
-            <ol className="relative border-l border-[var(--line)] pl-5 ml-2 mt-3 space-y-3">
-              {bundle.auditEvents.map((ev) => {
-                const hasMeta = ev.metadata && Object.keys(ev.metadata).length > 0;
-                return (
-                  <li key={ev.id} className="relative">
-                    <span
-                      aria-hidden="true"
-                      className="absolute -left-[25px] top-1.5 h-2 w-2 rounded-full border border-[var(--sheet)] bg-[var(--ink-3)]"
-                    />
-                    <div className="flex flex-wrap items-baseline justify-between gap-2 text-[13px]">
-                      <div className="min-w-0">
-                        <span className="mono font-medium text-[var(--ink)]">{ev.eventType}</span>{' '}
-                        <span className="text-[var(--ink-2)]">by {ev.actorEmail ?? 'system'}</span>
+                      <div>
+                        <label
+                          htmlFor="reconcileNote"
+                          className="block text-[12px] font-semibold text-[var(--ink)]"
+                        >
+                          Reconciliation note
+                        </label>
+                        <input
+                          id="reconcileNote"
+                          value={reconcileNote}
+                          onChange={(e) => setReconcileNote(e.target.value)}
+                          className="mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3 text-[13px] text-[var(--ink)]"
+                        />
                       </div>
-                      <span
-                        className="mono shrink-0 text-[11.5px] text-[var(--ink-3)] tabular-nums"
-                        title={ev.createdAt}
-                      >
-                        {formatTimelineTimestamp(ev.createdAt)}
-                      </span>
                     </div>
-                    {hasMeta && (
-                      <details className="lp-disclosure mt-1">
-                        <summary className="inline-flex cursor-pointer items-center gap-1 text-[11.5px] text-[var(--ink-3)] hover:text-[var(--ink)]">
-                          <FiChevronRight
-                            className="lp-disclosure-chevron h-3 w-3 shrink-0"
-                            aria-hidden="true"
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={busy || isDisabled || (isDokploy && !reconcileExternalId.trim())}
+                        onClick={() =>
+                          void runAction(
+                            'Reconcile (confirmed running)',
+                            `/api/v1/intents/${intent.id}/reconcile`,
+                            {
+                              resolution: 'confirmed_running',
+                              ...(reconcileExternalId.trim()
+                                ? { externalDeploymentId: reconcileExternalId.trim() }
+                                : {}),
+                              note: reconcileNote.trim(),
+                            }
+                          )
+                        }
+                        className={btnPrimary}
+                      >
+                        Confirm running
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || isDisabled}
+                        onClick={() =>
+                          void runAction(
+                            'Reconcile (confirmed failed)',
+                            `/api/v1/intents/${intent.id}/reconcile`,
+                            {
+                              resolution: 'confirmed_failed',
+                              note: reconcileNote.trim(),
+                            }
+                          )
+                        }
+                        className={btnSecondary}
+                      >
+                        Confirm failed
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {intent.status === 'dispatching' && (
+                  <div className="lp-animate-in mt-4 rounded-lg border border-[var(--hist-border)] bg-[var(--hist-bg)] p-4">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--ink)]">
+                      <FiShield className="h-4 w-4 shrink-0 text-[var(--hist-ink)]" aria-hidden="true" />
+                      <span>Independent readiness verification</span>
+                    </div>
+                    <p className="mt-1 text-[12.5px] text-[var(--ink-2)]">
+                      Checks TLS, JSON readiness payload, service identity, expected commit revision
+                      {intent.artifactDigest ? ', and artifact digest' : ''} before releasing the single-writer slot.
+                    </p>
+                    <div className="mt-3 flex flex-wrap items-end gap-2">
+                      {readinessOverrideAllowed ? (
+                        <div className="min-w-[240px] flex-1">
+                          <label
+                            htmlFor="targetUrl"
+                            className="block text-[12px] font-semibold text-[var(--ink)]"
+                          >
+                            Target URL (optional loopback test override)
+                          </label>
+                          <input
+                            id="targetUrl"
+                            value={targetUrl}
+                            onChange={(e) => setTargetUrl(e.target.value)}
+                            placeholder="Default: service FQDN policy"
+                            className="mono mt-1 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-3 text-[12.5px] text-[var(--ink)]"
                           />
-                          <span>Event details</span>
-                        </summary>
-                        <pre className="mono mt-1.5 overflow-x-auto rounded border border-[var(--line)] bg-[var(--well)] p-2.5 text-[11.5px] text-[var(--ink-2)]">
-                          {JSON.stringify(ev.metadata, null, 2)}
-                        </pre>
-                      </details>
+                        </div>
+                      ) : (
+                        bundle.service && (
+                          <div className="mono min-w-[240px] flex-1 rounded-md border border-[var(--line)] bg-[var(--sheet)] px-3 py-2 text-[12.5px] text-[var(--ink-2)]">
+                            https://{bundle.service.fqdnPolicy}
+                            {bundle.service.readinessPath}
+                          </div>
+                        )
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction(
+                            'Verify readiness',
+                            `/api/v1/intents/${intent.id}/verify-readiness`,
+                            readinessOverrideAllowed && targetUrl.trim()
+                              ? { targetUrl: targetUrl.trim() }
+                              : {}
+                          )
+                        }
+                        className={btnPrimary}
+                      >
+                        Verify readiness
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {actionMsg && (
+                  <div
+                    role={actionMsg.tone === 'err' ? 'alert' : 'status'}
+                    className={`lp-animate-in mt-3.5 flex items-start gap-2 rounded-md border px-3.5 py-2.5 text-[13px] ${
+                      actionMsg.tone === 'err'
+                        ? 'border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-ink)]'
+                        : 'border-[var(--ready-border)] bg-[var(--ready-bg)] text-[var(--ready-ink)]'
+                    }`}
+                  >
+                    {actionMsg.tone === 'err' ? (
+                      <FiXCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <FiCheckCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                     )}
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
+                    <span>{actionMsg.text}</span>
+                  </div>
+                )}
+              </section>
+
+              {/* Release activity & evidence card */}
+              <section
+                aria-label="Release activity"
+                className="overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--sheet)]"
+              >
+                <div className="px-5 py-4 md:px-6">
+                  <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink)]">
+                    Release activity
+                  </h2>
+                </div>
+
+                {/* Human-readable event feed from real server auditEvents */}
+                <ul className="border-y border-[var(--line)]">
+                  {[...bundle.auditEvents].reverse().map((ev) => {
+                    const desc = describeAuditEvent(ev.eventType);
+                    return (
+                      <li
+                        key={ev.id}
+                        className="flex items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-3.5 last:border-b-0 md:px-6"
+                      >
+                        <div className="flex min-w-0 items-start gap-3">
+                          <div className="mt-0.5 shrink-0">
+                            {desc.tone === 'done' ? (
+                              <StatusMark status="done" size={18} />
+                            ) : desc.tone === 'failed' ? (
+                              <StatusMark status="failed" size={18} />
+                            ) : desc.tone === 'warn' ? (
+                              <FiAlertTriangle className="h-[18px] w-[18px] text-[var(--attn-ink)]" aria-hidden="true" />
+                            ) : (
+                              <FiInfo className="h-[18px] w-[18px] text-[var(--hist-ink)]" aria-hidden="true" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[13.5px] font-medium text-[var(--ink)]">
+                              {desc.title}
+                            </div>
+                            <div className="mt-0.5 text-[12px] text-[var(--ink-3)]">
+                              {ev.actorEmail ?? 'system'} · {desc.subtitle}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className="mono hidden shrink-0 text-[11.5px] text-[var(--ink-3)] tabular-nums sm:inline"
+                          title={ev.createdAt}
+                        >
+                          {formatTimelineTimestamp(ev.createdAt)}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+
+                {/* Executions summary */}
+                {bundle.executions.length > 0 && (
+                  <div className="border-b border-[var(--line)] px-5 py-4 md:px-6">
+                    <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
+                      Executions ({bundle.executions.length})
+                    </h3>
+                    <ul className="mt-2.5 space-y-2.5">
+                      {bundle.executions.map((ex) => (
+                        <li key={ex.id} className="text-[12.5px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="mono font-semibold text-[var(--ink)]">{ex.outcome}</span>
+                            <span className="text-[var(--ink-3)]">({ex.executorMode})</span>
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="mono text-[var(--ink-2)]">
+                                corr {ex.correlationId.slice(0, 8)}
+                              </span>
+                              <CopyButton value={ex.correlationId} label="correlation ID" />
+                            </span>
+                            {ex.externalDeploymentId && (
+                              <span className="mono text-[var(--ink-2)]">
+                                ext:{ex.externalDeploymentId}
+                              </span>
+                            )}
+                          </div>
+                          {ex.reconciliationNote && (
+                            <div className="mt-0.5 text-[var(--ink-2)]">
+                              Reconciled: {ex.reconciliationNote}
+                            </div>
+                          )}
+                          {ex.errorSummary && (
+                            <div className="mt-0.5 text-[var(--danger-ink)]">
+                              {ex.errorCode ? `${ex.errorCode}: ` : ''}
+                              {ex.errorSummary}
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Readiness checks summary */}
+                {bundle.readinessChecks.length > 0 && (
+                  <div className="border-b border-[var(--line)] px-5 py-4 md:px-6">
+                    <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
+                      Readiness checks ({bundle.readinessChecks.length})
+                    </h3>
+                    <ul className="mt-2.5 space-y-2.5">
+                      {bundle.readinessChecks.map((rc) => {
+                        const ok = rc.classification === 'verified_ready';
+                        return (
+                          <li key={rc.id} className="text-[12.5px]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {ok ? (
+                                <FiCheckCircle
+                                  className="h-3.5 w-3.5 shrink-0 text-[var(--ready-ink)]"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <FiAlertTriangle
+                                  className="h-3.5 w-3.5 shrink-0 text-[var(--attn-ink)]"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span className="mono font-semibold text-[var(--ink)]">
+                                {rc.classification}
+                              </span>
+                              <span className="text-[var(--ink-3)]">
+                                · {rc.tlsVerified ? 'TLS verified' : 'HTTP loopback / no TLS'}
+                                {rc.httpStatus !== null ? ` · HTTP ${rc.httpStatus}` : ''}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[var(--ink-2)]">{rc.detail}</div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Technical audit evidence disclosure (preserves raw event codes for diagnostics & E2E) */}
+                <details className="lp-disclosure px-5 py-3 md:px-6" open>
+                  <summary className="flex cursor-pointer items-center justify-between py-1 text-[13px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]">
+                    <span>Technical audit evidence ({bundle.auditEvents.length})</span>
+                    <FiChevronRight
+                      className="lp-disclosure-chevron h-4 w-4 shrink-0 text-[var(--ink-3)]"
+                      aria-hidden="true"
+                    />
+                  </summary>
+                  <pre className="mono mt-2.5 mb-2 overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--well)] p-3 text-[11.5px] leading-relaxed text-[var(--ink-2)]">
+                    {bundle.auditEvents
+                      .map(
+                        (ev) =>
+                          `${ev.createdAt}  ${ev.eventType}  by ${ev.actorEmail ?? 'system'}`
+                      )
+                      .join('\n')}
+                  </pre>
+                </details>
+              </section>
+            </div>
+
+            {/* Right: Request details card with FULL untruncated immutable identifiers */}
+            <aside
+              className="self-start rounded-xl border border-[var(--line)] bg-[var(--sheet)] p-5 sm:p-6"
+              aria-label="Request details"
+            >
+              <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink)]">
+                Request details
+              </h2>
+              <dl className="mt-4 divide-y divide-[var(--line)] text-[13px]">
+                <div className="pb-3">
+                  <dt className="mb-1 text-[12px] text-[var(--ink-3)]">Requester</dt>
+                  <dd className="break-all font-medium text-[var(--ink)]">
+                    {intent.requestedByEmail}
+                  </dd>
+                </div>
+                <div className="py-3">
+                  <dt className="mb-1 text-[12px] text-[var(--ink-3)]">Approved by</dt>
+                  <dd className="break-all font-medium text-[var(--ink)]">
+                    {intent.approvedByEmail ?? 'Pending review'}
+                  </dd>
+                </div>
+                <div className="py-3">
+                  <dt className="mb-1.5 flex items-center justify-between gap-2 text-[12px] text-[var(--ink-3)]">
+                    <span>Commit SHA</span>
+                    <CopyButton value={intent.commitSha} label="commit SHA" />
+                  </dt>
+                  <dd className="mono break-all text-[12px] leading-relaxed text-[var(--ink)]">
+                    {intent.commitSha}
+                  </dd>
+                </div>
+                <div className="py-3">
+                  <dt className="mb-1.5 flex items-center justify-between gap-2 text-[12px] text-[var(--ink-3)]">
+                    <span>Container image digest</span>
+                    {intent.artifactDigest && (
+                      <CopyButton value={intent.artifactDigest} label="artifact digest" />
+                    )}
+                  </dt>
+                  <dd className="mono break-all text-[12px] leading-relaxed text-[var(--ink)]">
+                    {intent.artifactDigest ?? 'Not provided'}
+                  </dd>
+                </div>
+                <div className="py-3">
+                  <dt className="mb-1.5 flex items-center justify-between gap-2 text-[12px] text-[var(--ink-3)]">
+                    <span>Intent SHA-256</span>
+                    <CopyButton value={intent.intentSha256} label="intent SHA-256" />
+                  </dt>
+                  <dd className="mono break-all text-[12px] leading-relaxed text-[var(--ink)]">
+                    {intent.intentSha256}
+                  </dd>
+                </div>
+                <div className="pt-3">
+                  <dt className="mb-1 text-[12px] text-[var(--ink-3)]">Configuration schema</dt>
+                  <dd className="mono text-[12.5px] text-[var(--ink)]">
+                    {intent.configSchemaVersion}
+                  </dd>
+                </div>
+              </dl>
+            </aside>
+          </div>
         </div>
       )}
     </AppShell>

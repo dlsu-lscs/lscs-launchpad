@@ -2,14 +2,32 @@
 
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { FiChevronRight, FiPauseCircle } from 'react-icons/fi';
+import { FiChevronLeft, FiChevronRight, FiLock, FiX } from 'react-icons/fi';
 import { AppShell } from '@/components/AppShell';
 import { StatusPill } from '@/components/StatusPill';
 import { apiFetch, ApiError, getSession } from '@/lib/api';
+import { COPY } from '@/lib/copy';
 import { formatShortTimestamp, isValidArtifactDigest, isValidCommitSha } from '@/lib/format';
 import type { DeploymentIntent, ServiceItem } from '@/lib/api';
+
+function Fact({ name, value, mono = false }: { name: string; value: string; mono?: boolean }) {
+  return (
+    <div className="border-b border-[var(--line)] py-3 first:pt-0 last:border-b-0">
+      <dt className="mb-1 text-[12px] text-[var(--ink-3)]">{name}</dt>
+      <dd
+        className={
+          mono
+            ? 'mono break-all text-[12.5px] leading-relaxed text-[var(--ink)]'
+            : 'text-[13.5px] font-medium text-[var(--ink)]'
+        }
+      >
+        {value}
+      </dd>
+    </div>
+  );
+}
 
 export default function ServiceDetailPage() {
   const params = useParams<{ id: string }>();
@@ -28,6 +46,9 @@ export default function ServiceDetailPage() {
   const [summary, setSummary] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const reviewBtnRef = useRef<HTMLButtonElement | null>(null);
+  const closeDialogRef = useRef<HTMLButtonElement | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -59,6 +80,19 @@ export default function ServiceDetailPage() {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!reviewOpen) return;
+    closeDialogRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setReviewOpen(false);
+        reviewBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [reviewOpen]);
+
   const latestIntent = recentIntents[0] ?? null;
 
   const shaState = useMemo(() => {
@@ -73,22 +107,40 @@ export default function ServiceDetailPage() {
     return isValidArtifactDigest(v) ? 'valid' : 'invalid';
   }, [artifactDigest]);
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const validateFields = (): string | null => {
+    const cleanSha = commitSha.trim();
+    const cleanDigest = artifactDigest.trim();
+    if (!isValidCommitSha(cleanSha)) {
+      return 'Enter a valid 40-character hexadecimal Git commit SHA.';
+    }
+    if (requireDigest && !cleanDigest) {
+      return 'Enter the OCI container image digest (sha256: followed by 64 hex characters).';
+    }
+    if (cleanDigest && !isValidArtifactDigest(cleanDigest)) {
+      return 'Container image digest must use the format sha256: followed by 64 hexadecimal characters.';
+    }
+    if (!configSchemaVersion.trim()) {
+      return 'Enter the configuration schema version.';
+    }
+    if (!summary.trim()) {
+      return 'Enter a short change summary explaining what is changing.';
+    }
+    return null;
+  };
+
+  const submitRequest = async () => {
     if (!service) return;
-    setFormError(null);
+    const validationErr = validateFields();
+    if (validationErr) {
+      setFormError(validationErr);
+      setReviewOpen(false);
+      return;
+    }
+
     const cleanSha = commitSha.trim().toLowerCase();
     const cleanDigest = artifactDigest.trim().toLowerCase();
 
-    if (!isValidCommitSha(cleanSha)) {
-      setFormError('Enter a valid 40-character hexadecimal Git commit SHA.');
-      return;
-    }
-    if (cleanDigest && !isValidArtifactDigest(cleanDigest)) {
-      setFormError('Artifact digest must use the format sha256:<64 hex characters>.');
-      return;
-    }
-
+    setFormError(null);
     setSubmitting(true);
     try {
       const key = `web-${service.id}-${crypto.randomUUID()}`;
@@ -105,16 +157,33 @@ export default function ServiceDetailPage() {
           summary: summary.trim(),
         },
       });
+      setReviewOpen(false);
       router.push(`/deployments/${res.intent.id}`);
     } catch (err) {
+      setReviewOpen(false);
       if (err instanceof ApiError) {
         setFormError(`${err.code}: ${err.message}`);
       } else {
-        setFormError(err instanceof Error ? err.message : 'Failed to create deployment intent.');
+        setFormError(err instanceof Error ? err.message : 'Failed to create deployment request.');
       }
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void submitRequest();
+  };
+
+  const handleOpenReview = () => {
+    const validationErr = validateFields();
+    if (validationErr) {
+      setFormError(validationErr);
+      return;
+    }
+    setFormError(null);
+    setReviewOpen(true);
   };
 
   return (
@@ -125,18 +194,28 @@ export default function ServiceDetailPage() {
         { label: service ? service.name : params.id },
       ]}
     >
+      <Link
+        href="/services"
+        className="mb-4 inline-flex items-center gap-1 text-[13.5px] text-[var(--ink-2)] transition-colors hover:text-[var(--ink)]"
+      >
+        <FiChevronLeft className="h-4 w-4" aria-hidden="true" />
+        Services
+      </Link>
+
       {loading && (
         <div className="space-y-4" role="status" aria-live="polite">
           <span className="sr-only">Loading service…</span>
-          <div className="h-8 w-48 rounded bg-[var(--well)]" />
+          <div className="h-10 w-56 rounded bg-[var(--well)]" />
           <div className="h-4 w-72 rounded bg-[var(--well)]" />
-          <div className="h-64 rounded-lg border border-[var(--line)] bg-[var(--sheet)]" />
+          <div className="h-72 rounded-xl border border-[var(--line)] bg-[var(--sheet)]" />
         </div>
       )}
 
       {!loading && error && (
-        <div className="lp-sheet p-6" role="alert">
-          <div className="text-[14px] font-semibold text-[var(--danger-ink)]">Could not load service</div>
+        <div className="lp-sheet rounded-xl p-6" role="alert">
+          <div className="text-[14px] font-semibold text-[var(--danger-ink)]">
+            Could not load service
+          </div>
           <p className="mt-1 text-[13px] text-[var(--ink-2)]">{error}</p>
           <Link
             href="/services"
@@ -148,19 +227,19 @@ export default function ServiceDetailPage() {
       )}
 
       {!loading && service && (
-        <div className="space-y-7">
-          {/* Identity header */}
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--line)] pb-5">
+        <div className="space-y-8">
+          {/* Header */}
+          <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h1 className="text-[26px] font-bold leading-tight tracking-[-0.02em] text-[var(--ink)]">
+              <div className="flex flex-wrap items-center gap-3">
+                <h1 className="text-[30px] font-semibold leading-[1.1] tracking-[-0.035em] text-[var(--ink)] sm:text-[36px]">
                   {service.name}
                 </h1>
                 <StatusPill status={latestIntent ? latestIntent.status : 'unverified'} />
               </div>
-              <p className="mt-1.5 text-[13px] text-[var(--ink-2)]">
-                {service.ownerTeam} · <span className="capitalize">{service.environment}</span> ·{' '}
-                <span className="mono">{service.repo}</span>
+              <p className="mt-2 text-[14px] text-[var(--ink-2)]">
+                <span className="mono text-[13px]">{service.repo}</span> ·{' '}
+                <span className="capitalize">{service.environment}</span>
               </p>
             </div>
             {latestIntent && (
@@ -174,50 +253,39 @@ export default function ServiceDetailPage() {
             )}
           </div>
 
-          {/* Two-column operational layout */}
-          <div className="grid grid-cols-1 gap-7 lg:grid-cols-[minmax(0,1fr)_340px]">
-            {/* Left: Deployment Intent Form */}
-            <section className="lp-sheet p-5 sm:p-6" aria-labelledby="intent-form-title">
-              <h2 id="intent-form-title" className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--ink)]">
-                Request deployment
+          {/* Two-column layout matching Signal Workspace V2 */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+            {/* Left: Deployment request card */}
+            <section className="rounded-xl border border-[var(--line)] bg-[var(--sheet)] p-5 sm:p-6" aria-labelledby="intent-form-title">
+              <h2 id="intent-form-title" className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+                Deployment request
               </h2>
-              <p className="mt-1 text-[13px] text-[var(--ink-2)]">
-                Create an immutable deployment intent locked to a specific commit revision for independent review.
+              <p className="mt-1.5 text-[13.5px] text-[var(--ink-2)]">
+                {COPY.request.helper}
               </p>
 
               {executorMode === 'disabled' && (
                 <div
                   role="status"
-                  className="mt-4 flex items-start gap-2.5 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--attn-ink)]"
+                  className="mt-4 flex items-start gap-2.5 rounded-lg border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--attn-ink)]"
                 >
-                  <FiPauseCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>
-                    Automated dispatch is currently held. You can still submit intents, run preflight checks, and complete independent reviews.
-                  </span>
+                  <FiLock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{COPY.hold.requestNote}</span>
                 </div>
               )}
 
               <form onSubmit={handleSubmit} className="mt-5 space-y-4">
                 <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="commitSha" className="text-[12.5px] font-semibold text-[var(--ink)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="commitSha" className="text-[13px] font-semibold text-[var(--ink)]">
                       Commit SHA
                     </label>
-                    <span
-                      className={`text-[11.5px] ${
-                        shaState === 'valid'
-                          ? 'text-[var(--ready-ink)]'
-                          : shaState === 'invalid'
-                            ? 'text-[var(--danger-ink)]'
-                            : 'text-[var(--ink-3)]'
-                      }`}
-                    >
-                      {shaState === 'valid'
-                        ? 'Valid 40-char SHA'
-                        : shaState === 'invalid'
-                          ? 'Must be 40 hex characters'
-                          : '40 hex characters'}
-                    </span>
+                    {shaState === 'valid' && (
+                      <span className="text-[12px] font-medium text-[var(--ready-ink)]">Valid 40-char SHA</span>
+                    )}
+                    {shaState === 'invalid' && (
+                      <span className="text-[12px] font-medium text-[var(--danger-ink)]">Must be 40 hex characters</span>
+                    )}
                   </div>
                   <input
                     id="commitSha"
@@ -226,33 +294,23 @@ export default function ServiceDetailPage() {
                     required
                     spellCheck={false}
                     autoComplete="off"
-                    placeholder="e.g. a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
-                    className="mono mt-1.5 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--well)] px-3 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:bg-[var(--sheet)]"
+                    placeholder="40-character commit SHA"
+                    className="mono mt-1.5 h-11 w-full rounded-md border border-[var(--line-strong)] bg-[var(--well)] px-3 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:bg-[var(--sheet)]"
                   />
+                  <p className="mt-1 text-[12px] text-[var(--ink-3)]">{COPY.request.commitHint}</p>
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="artifactDigest" className="text-[12.5px] font-semibold text-[var(--ink)]">
-                      Artifact digest{requireDigest ? ' *' : ''}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="artifactDigest" className="text-[13px] font-semibold text-[var(--ink)]">
+                      Container image digest{requireDigest ? ' *' : ' (optional)'}
                     </label>
-                    <span
-                      className={`text-[11.5px] ${
-                        digestState === 'valid'
-                          ? 'text-[var(--ready-ink)]'
-                          : digestState === 'invalid'
-                            ? 'text-[var(--danger-ink)]'
-                            : 'text-[var(--ink-3)]'
-                      }`}
-                    >
-                      {digestState === 'valid'
-                        ? 'Valid OCI digest'
-                        : digestState === 'invalid'
-                          ? 'Use sha256: + 64 hex'
-                          : requireDigest
-                            ? 'Required · sha256:…'
-                            : 'Optional · sha256:…'}
-                    </span>
+                    {digestState === 'valid' && (
+                      <span className="text-[12px] font-medium text-[var(--ready-ink)]">Valid OCI digest</span>
+                    )}
+                    {digestState === 'invalid' && (
+                      <span className="text-[12px] font-medium text-[var(--danger-ink)]">Use sha256: + 64 hex</span>
+                    )}
                   </div>
                   <input
                     id="artifactDigest"
@@ -261,15 +319,16 @@ export default function ServiceDetailPage() {
                     required={requireDigest}
                     spellCheck={false}
                     autoComplete="off"
-                    placeholder="sha256:0123456789abcdef…"
-                    className="mono mt-1.5 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--well)] px-3 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:bg-[var(--sheet)]"
+                    placeholder="sha256:…"
+                    className="mono mt-1.5 h-11 w-full rounded-md border border-[var(--line-strong)] bg-[var(--well)] px-3 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:bg-[var(--sheet)]"
                   />
+                  <p className="mt-1 text-[12px] text-[var(--ink-3)]">{COPY.request.digestHint}</p>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <div>
-                    <label htmlFor="schemaVer" className="block text-[12.5px] font-semibold text-[var(--ink)]">
-                      Config schema
+                    <label htmlFor="schemaVer" className="block text-[13px] font-semibold text-[var(--ink)]">
+                      Config schema version
                     </label>
                     <input
                       id="schemaVer"
@@ -277,11 +336,11 @@ export default function ServiceDetailPage() {
                       onChange={(e) => setConfigSchemaVersion(e.target.value)}
                       required
                       placeholder="1.0"
-                      className="mono mt-1.5 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--well)] px-3 text-[13px] text-[var(--ink)] focus:bg-[var(--sheet)]"
+                      className="mono mt-1.5 h-11 w-full rounded-md border border-[var(--line-strong)] bg-[var(--well)] px-3 text-[13px] text-[var(--ink)] focus:bg-[var(--sheet)]"
                     />
                   </div>
                   <div className="sm:col-span-2">
-                    <label htmlFor="summary" className="block text-[12.5px] font-semibold text-[var(--ink)]">
+                    <label htmlFor="summary" className="block text-[13px] font-semibold text-[var(--ink)]">
                       Change summary
                     </label>
                     <input
@@ -289,8 +348,8 @@ export default function ServiceDetailPage() {
                       value={summary}
                       onChange={(e) => setSummary(e.target.value)}
                       required
-                      placeholder="Brief description of what is changing"
-                      className="mt-1.5 h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--well)] px-3 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:bg-[var(--sheet)]"
+                      placeholder="What is changing, and why?"
+                      className="mt-1.5 h-11 w-full rounded-md border border-[var(--line-strong)] bg-[var(--well)] px-3 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:bg-[var(--sheet)]"
                     />
                   </div>
                 </div>
@@ -298,157 +357,126 @@ export default function ServiceDetailPage() {
                 {formError && (
                   <div
                     role="alert"
-                    className="rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 py-2.5 text-[13px] text-[var(--danger-ink)]"
+                    className="rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3.5 py-2.5 text-[13px] text-[var(--danger-ink)]"
                   >
                     {formError}
                   </div>
                 )}
 
-                <div className="pt-1">
+                <div className="flex flex-wrap items-center gap-3 pt-1">
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="lp-btn-primary inline-flex min-h-10 items-center rounded-md px-4 text-[13.5px] font-semibold transition-all disabled:opacity-50"
+                    className="lp-btn-primary inline-flex min-h-11 items-center rounded-md px-5 text-[13.5px] font-semibold transition-all disabled:opacity-50"
                   >
-                    {submitting ? 'Creating intent…' : 'Create deployment intent'}
+                    {submitting ? 'Submitting request…' : 'Request deployment'}
+                  </button>
+                  <button
+                    ref={reviewBtnRef}
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleOpenReview}
+                    className="inline-flex min-h-11 items-center rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-4 text-[13.5px] font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--hover)] disabled:opacity-50"
+                  >
+                    Review request
                   </button>
                 </div>
               </form>
             </section>
 
-            {/* Right: Service Specification Rail */}
-            <aside className="space-y-5" aria-label="Service specification">
-              <div>
-                <h2 className="border-b border-[var(--ink)] pb-2 text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--ink-3)]">
-                  Ownership &amp; Identity
-                </h2>
-                <dl className="divide-y divide-[var(--line)] text-[13px]">
-                  <div className="flex justify-between gap-3 py-2.5">
-                    <dt className="text-[var(--ink-3)]">Owner team</dt>
-                    <dd className="text-right font-medium text-[var(--ink)]">{service.ownerTeam}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3 py-2.5">
-                    <dt className="text-[var(--ink-3)]">Backup owner</dt>
-                    <dd className="text-right text-[var(--ink-2)]">{service.backupOwnerTeam}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3 py-2.5">
-                    <dt className="text-[var(--ink-3)]">System</dt>
-                    <dd className="mono text-right text-[12.5px] text-[var(--ink)]">{service.system}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3 py-2.5">
-                    <dt className="text-[var(--ink-3)]">Type</dt>
-                    <dd className="text-right capitalize text-[var(--ink-2)]">{service.type}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3 py-2.5">
-                    <dt className="text-[var(--ink-3)]">Lifecycle</dt>
-                    <dd className="text-right capitalize text-[var(--ink-2)]">{service.lifecycle}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3 py-2.5">
-                    <dt className="text-[var(--ink-3)]">Environment</dt>
-                    <dd className="text-right capitalize text-[var(--ink-2)]">{service.environment}</dd>
-                  </div>
-                </dl>
-              </div>
+            {/* Right: Service information card */}
+            <aside className="self-start rounded-xl border border-[var(--line)] bg-[var(--sheet)] p-5 sm:p-6" aria-label="Service information">
+              <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink)]">
+                Service information
+              </h2>
+              <dl className="mt-4">
+                <Fact name="Owner team" value={service.ownerTeam} />
+                <Fact name="Backup owner" value={service.backupOwnerTeam} />
+                <Fact
+                  name="Environment"
+                  value={service.environment.charAt(0).toUpperCase() + service.environment.slice(1)}
+                />
+                <Fact name="Hostname" value={service.fqdnPolicy} mono />
+                <Fact name="Readiness endpoint" value={service.readinessPath} mono />
+                <Fact
+                  name="Configuration keys (names only)"
+                  value={service.requiredConfigKeys.join(', ') || 'None'}
+                  mono
+                />
+                <Fact
+                  name="Auto-deploy"
+                  value={service.autoDeployDisabled ? 'Disabled' : 'Enabled (blocked)'}
+                />
+              </dl>
 
-              {/* Progressive disclosure for technical configuration & policies */}
-              <details className="lp-disclosure rounded-md border border-[var(--line)] bg-[var(--sheet)]" open>
-                <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-[12.5px] font-semibold text-[var(--ink)] hover:bg-[var(--hover)]">
-                  <span>Technical specification &amp; policies</span>
+              {executorMode === 'disabled' && (
+                <p className="mt-4 flex items-center gap-2 text-[13px] font-medium text-[var(--attn-ink)]">
+                  <FiLock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{COPY.hold.shortLabel}</span>
+                </p>
+              )}
+
+              <details className="lp-disclosure mt-4 border-t border-[var(--line)] pt-3">
+                <summary className="flex cursor-pointer items-center justify-between py-1 text-[13px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]">
+                  <span>Additional metadata</span>
                   <FiChevronRight
                     className="lp-disclosure-chevron h-4 w-4 shrink-0 text-[var(--ink-3)]"
                     aria-hidden="true"
                   />
                 </summary>
-                <div className="space-y-3 border-t border-[var(--line)] px-3.5 py-3 text-[12.5px]">
-                  <div>
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)]">
-                      FQDN policy
-                    </div>
-                    <div className="mono mt-0.5 break-all text-[var(--ink)]">{service.fqdnPolicy}</div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)]">
-                      Readiness endpoint
-                    </div>
-                    <div className="mono mt-0.5 text-[var(--ink)]">{service.readinessPath}</div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-3)]">
-                      Required config keys (names only)
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      {service.requiredConfigKeys.length > 0 ? (
-                        service.requiredConfigKeys.map((key) => (
-                          <span
-                            key={key}
-                            className="mono rounded border border-[var(--line)] bg-[var(--well)] px-2 py-0.5 text-[11.5px] text-[var(--ink)]"
-                          >
-                            {key}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-[var(--ink-3)]">None required</span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="border-t border-[var(--line)] pt-2.5 text-[12px] text-[var(--ink-2)]">
-                    <div>
-                      Auto-deploy: <strong className="font-medium text-[var(--ink)]">{service.autoDeployDisabled ? 'Disabled (single-writer)' : 'Enabled (blocked)'}</strong>
-                    </div>
-                    <div className="mt-1">
-                      Catalog source: <span className="mono">{service.dataSource === 'synthetic_fixture' ? 'synthetic_fixture' : service.dataSource}</span>
-                    </div>
-                    {executorMode === 'dokploy' && (
-                      <div
-                        className={`mt-1 font-medium ${
-                          targetMapped ? 'text-[var(--ink-2)]' : 'text-[var(--danger-ink)]'
-                        }`}
-                      >
-                        Target mapping: {targetMapped ? 'Mapped' : 'Unmapped (dispatch blocked)'}
-                      </div>
-                    )}
-                  </div>
-                </div>
+                <dl className="mt-3 text-[12.5px]">
+                  <Fact name="System" value={service.system} mono />
+                  <Fact name="Type" value={service.type} />
+                  <Fact name="Lifecycle" value={service.lifecycle} />
+                  <Fact name="Catalog source" value={service.dataSource} mono />
+                  {executorMode === 'dokploy' && (
+                    <Fact
+                      name="Dokploy target"
+                      value={targetMapped ? 'Mapped' : 'Unmapped (dispatch blocked)'}
+                    />
+                  )}
+                </dl>
               </details>
             </aside>
           </div>
 
           {/* Recent Deployments for this Service */}
           <section aria-labelledby="service-recent-heading">
-            <div className="flex items-center justify-between border-b border-[var(--ink)] pb-2">
+            <div className="mb-3 flex items-center justify-between">
               <h2
                 id="service-recent-heading"
-                className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--ink-3)]"
+                className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink)]"
               >
                 Recent deployments
               </h2>
               {recentIntents.length > 0 && (
                 <Link
                   href="/deployments"
-                  className="text-[12px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)] hover:underline"
+                  className="text-[12.5px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)] hover:underline"
                 >
-                  View all deployments
+                  View all
                 </Link>
               )}
             </div>
             {recentIntents.length === 0 ? (
-              <p className="border-b border-[var(--line)] py-6 text-[13px] text-[var(--ink-3)]">
-                No deployment intents recorded for this service yet.
-              </p>
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--sheet)] px-5 py-6 text-[13.5px] text-[var(--ink-3)]">
+                No deployment requests recorded for this service yet.
+              </div>
             ) : (
-              <ul>
+              <ul className="overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--sheet)]">
                 {recentIntents.slice(0, 5).map((item) => (
-                  <li key={item.id} className="border-b border-[var(--line)]">
+                  <li key={item.id} className="border-b border-[var(--line)] last:border-b-0">
                     <Link
                       href={`/deployments/${item.id}`}
-                      className="lp-table-row flex flex-wrap items-center justify-between gap-3 px-2 py-3"
+                      className="lp-table-row flex flex-wrap items-center justify-between gap-3 px-5 py-4"
                     >
                       <div className="min-w-0">
-                        <div className="truncate text-[13.5px] font-semibold text-[var(--ink)]">
+                        <div className="truncate text-[14px] font-semibold text-[var(--ink)]">
                           {item.summary}
                         </div>
                         <div className="mt-0.5 text-[12px] text-[var(--ink-3)]">
-                          <span className="mono">rev {item.commitSha.slice(0, 7)}</span> · {item.requestedByEmail} ·{' '}
+                          <span className="mono">rev {item.commitSha.slice(0, 7)}</span> ·{' '}
+                          {item.requestedByEmail} ·{' '}
                           <span className="tabular-nums" title={item.createdAt}>
                             {formatShortTimestamp(item.createdAt)}
                           </span>
@@ -464,6 +492,86 @@ export default function ServiceDetailPage() {
               </ul>
             )}
           </section>
+        </div>
+      )}
+
+      {/* Accessible Review Request Confirmation Dialog */}
+      {reviewOpen && service && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="review-dialog-title"
+          aria-describedby="review-dialog-desc"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        >
+          <div
+            className="fixed inset-0 bg-[#0B1320]/60"
+            onClick={() => {
+              setReviewOpen(false);
+              reviewBtnRef.current?.focus();
+            }}
+          />
+          <div className="lp-popover lp-animate-in relative z-10 max-h-[88vh] w-full max-w-lg overflow-y-auto rounded-xl p-6">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 id="review-dialog-title" className="text-[18px] font-semibold text-[var(--ink)]">
+                  Review deployment request
+                </h2>
+                <p id="review-dialog-desc" className="mt-1 text-[13px] text-[var(--ink-2)]">
+                  {COPY.request.reviewDescription}
+                </p>
+              </div>
+              <button
+                ref={closeDialogRef}
+                type="button"
+                aria-label="Close review dialog"
+                onClick={() => {
+                  setReviewOpen(false);
+                  reviewBtnRef.current?.focus();
+                }}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--ink-2)] hover:bg-[var(--hover)] hover:text-[var(--ink)]"
+              >
+                <FiX className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <dl className="mt-5">
+              <Fact name="Service" value={service.name} />
+              <Fact
+                name="Environment"
+                value={service.environment.charAt(0).toUpperCase() + service.environment.slice(1)}
+              />
+              <Fact name="Commit SHA (full)" value={commitSha.trim().toLowerCase()} mono />
+              <Fact
+                name="Container image digest (full)"
+                value={artifactDigest.trim().toLowerCase() || 'Not provided'}
+                mono
+              />
+              <Fact name="Configuration schema version" value={configSchemaVersion.trim()} mono />
+              <Fact name="Change summary" value={summary.trim()} />
+            </dl>
+
+            <div className="mt-6 flex flex-wrap justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setReviewOpen(false);
+                  reviewBtnRef.current?.focus();
+                }}
+                className="inline-flex min-h-10 items-center rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] px-4 text-[13px] font-semibold text-[var(--ink)] hover:bg-[var(--hover)]"
+              >
+                Edit details
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void submitRequest()}
+                className="lp-btn-primary inline-flex min-h-10 items-center rounded-md px-4 text-[13px] font-semibold disabled:opacity-50"
+              >
+                {submitting ? 'Submitting…' : 'Submit deployment request'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </AppShell>

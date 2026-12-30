@@ -3,10 +3,11 @@
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { FiChevronRight, FiInbox, FiSearch, FiX } from 'react-icons/fi';
+import { FiChevronRight, FiInbox, FiLock, FiSearch, FiX } from 'react-icons/fi';
 import { AppShell } from '@/components/AppShell';
 import { StatusPill } from '@/components/StatusPill';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, getSession } from '@/lib/api';
+import { COPY } from '@/lib/copy';
 import { formatShortTimestamp } from '@/lib/format';
 import type { DeploymentIntent } from '@/lib/api';
 
@@ -41,6 +42,7 @@ function DeploymentsContent() {
       : 'all';
 
   const [intents, setIntents] = useState<DeploymentIntent[]>([]);
+  const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy' | 'disabled' | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterKey>(initialFilter);
@@ -50,8 +52,12 @@ function DeploymentsContent() {
     setLoading(true);
     setError(null);
     try {
-      const data = await apiFetch<{ intents: DeploymentIntent[] }>('/api/v1/intents');
+      const [data, sess] = await Promise.all([
+        apiFetch<{ intents: DeploymentIntent[] }>('/api/v1/intents'),
+        getSession().catch(() => null),
+      ]);
       setIntents(data.intents);
+      if (sess?.executorMode) setExecutorMode(sess.executorMode);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load deployments.');
     } finally {
@@ -86,13 +92,13 @@ function DeploymentsContent() {
   }, [intents, filter, query]);
 
   return (
-    <AppShell title="Deployments" breadcrumbs={[{ label: 'Deployments' }]}>
-      <div className="mb-6 border-b border-[var(--line)] pb-5">
-        <h1 className="text-[26px] font-bold leading-tight tracking-[-0.02em] text-[var(--ink)]">
-          Deployments
+    <AppShell title="Deployments">
+      <div className="mb-7">
+        <h1 className="text-[32px] font-semibold leading-[1.08] tracking-[-0.04em] text-[var(--ink)] sm:text-[38px]">
+          {COPY.brand.deploymentsTitle}
         </h1>
-        <p className="mt-1.5 text-[13.5px] text-[var(--ink-2)]">
-          Review deployment intents, monitor execution outcomes, and inspect readiness evidence.
+        <p className="mt-2.5 max-w-xl text-[14.5px] leading-relaxed text-[var(--ink-2)]">
+          {COPY.brand.deploymentsSubtitle}
         </p>
       </div>
 
@@ -101,7 +107,7 @@ function DeploymentsContent() {
         <div
           role="tablist"
           aria-label="Filter deployments by status"
-          className="flex flex-wrap items-center gap-1 rounded-md border border-[var(--line)] bg-[var(--well)] p-1"
+          className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--line)] bg-[var(--well)] p-1"
         >
           {FILTER_LABELS.map(({ key, label }) => {
             const active = filter === key;
@@ -112,7 +118,7 @@ function DeploymentsContent() {
                 role="tab"
                 aria-selected={active}
                 onClick={() => setFilter(key)}
-                className={`inline-flex min-h-8 items-center gap-1.5 rounded px-2.5 text-[12.5px] font-medium transition-colors ${
+                className={`inline-flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] font-medium transition-colors ${
                   active
                     ? 'bg-[var(--sheet)] text-[var(--ink)] shadow-sm'
                     : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
@@ -129,7 +135,7 @@ function DeploymentsContent() {
           })}
         </div>
 
-        <div className="relative w-full sm:w-[280px]">
+        <div className="relative w-full sm:w-[270px]">
           <FiSearch
             className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--ink-3)]"
             aria-hidden="true"
@@ -141,14 +147,14 @@ function DeploymentsContent() {
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter service, SHA, or summary…"
             aria-label="Filter deployments"
-            className="h-9 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] pr-8 pl-9 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:border-[var(--ink)]"
+            className="h-10 w-full rounded-md border border-[var(--line-strong)] bg-[var(--sheet)] pr-8 pl-9 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:border-[var(--ink)]"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
               aria-label="Clear filter"
-              className="absolute top-1/2 right-1.5 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-[var(--ink-3)] hover:bg-[var(--hover)]"
+              className="absolute top-1/2 right-1.5 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-[var(--ink-3)] hover:bg-[var(--hover)]"
             >
               <FiX className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -157,10 +163,17 @@ function DeploymentsContent() {
       </div>
 
       {loading && (
-        <div className="border-t border-[var(--ink)]/20" role="status" aria-live="polite">
+        <div
+          className="overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--sheet)]"
+          role="status"
+          aria-live="polite"
+        >
           <span className="sr-only">Loading deployments…</span>
           {[0, 1, 2].map((i) => (
-            <div key={i} className="flex items-center justify-between border-b border-[var(--line)] px-3 py-4">
+            <div
+              key={i}
+              className="flex items-center justify-between border-b border-[var(--line)] px-5 py-4 last:border-b-0"
+            >
               <div className="space-y-2">
                 <div className="h-4 w-56 rounded bg-[var(--well)]" />
                 <div className="h-3 w-40 rounded bg-[var(--well)]" />
@@ -172,8 +185,10 @@ function DeploymentsContent() {
       )}
 
       {!loading && error && (
-        <div className="lp-sheet p-6" role="alert">
-          <div className="text-[14px] font-semibold text-[var(--danger-ink)]">Could not load deployments</div>
+        <div className="lp-sheet rounded-xl p-6" role="alert">
+          <div className="text-[14px] font-semibold text-[var(--danger-ink)]">
+            Could not load deployments
+          </div>
           <p className="mt-1 text-[13px] text-[var(--ink-2)]">{error}</p>
           <button
             type="button"
@@ -186,15 +201,19 @@ function DeploymentsContent() {
       )}
 
       {!loading && !error && filtered.length === 0 && (
-        <div className="flex flex-col items-center gap-2 border-y border-[var(--line)] px-6 py-14 text-center">
+        <div className="flex flex-col items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--sheet)] px-6 py-14 text-center">
           <FiInbox className="h-6 w-6 text-[var(--ink-3)]" aria-hidden="true" />
-          <div className="text-[14px] font-semibold text-[var(--ink)]">
-            {intents.length === 0 ? 'No deployment intents yet' : 'No matching deployments'}
+          <div className="text-[14.5px] font-semibold text-[var(--ink)]">
+            {intents.length === 0 ? 'No deployment requests yet' : 'No matching deployments'}
           </div>
           <p className="max-w-sm text-[13px] text-[var(--ink-2)]">
             {intents.length === 0 ? (
               <>
-                Open a service from <Link href="/services" className="underline hover:text-[var(--ink)]">Services</Link> to submit an intent.
+                Open a service from{' '}
+                <Link href="/services" className="underline hover:text-[var(--ink)]">
+                  Services
+                </Link>{' '}
+                to submit a request.
               </>
             ) : (
               'Try switching the status filter or clearing your search query.'
@@ -216,12 +235,12 @@ function DeploymentsContent() {
       )}
 
       {!loading && !error && filtered.length > 0 && (
-        <div className="border-t border-[var(--ink)]">
+        <div className="overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--sheet)]">
           <div
             aria-hidden="true"
-            className="hidden h-10 grid-cols-[minmax(0,2fr)_72px_minmax(0,1.15fr)_148px_102px_16px] items-center gap-3 border-b border-[var(--line)] px-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-3)] lg:grid"
+            className="hidden h-11 grid-cols-[minmax(0,2fr)_72px_minmax(0,1.15fr)_156px_102px_18px] items-center gap-3 border-b border-[var(--line)] bg-[var(--well)]/70 px-5 text-[12px] font-medium text-[var(--ink-2)] lg:grid"
           >
-            <span>Summary &amp; service</span>
+            <span>Request</span>
             <span>Revision</span>
             <span>Requester</span>
             <span>Status</span>
@@ -230,41 +249,54 @@ function DeploymentsContent() {
           </div>
           <ul>
             {filtered.map((item) => (
-              <li key={item.id} className="border-b border-[var(--line)]">
+              <li key={item.id} className="border-b border-[var(--line)] last:border-b-0">
                 <Link
                   href={`/deployments/${item.id}`}
-                  className="lp-table-row grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-3 py-3.5 lg:grid-cols-[minmax(0,2fr)_72px_minmax(0,1.15fr)_148px_102px_16px]"
+                  className="lp-table-row grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-4 py-4 sm:px-5 lg:grid-cols-[minmax(0,2fr)_72px_minmax(0,1.15fr)_156px_102px_18px]"
                 >
                   <div className="min-w-0">
-                    <div className="truncate text-[14px] font-semibold text-[var(--ink)]">{item.summary}</div>
+                    <div className="truncate text-[14.5px] font-semibold text-[var(--ink)]">
+                      {item.summary}
+                    </div>
                     <div className="mt-0.5 truncate text-[12px] text-[var(--ink-3)]">
-                      <span className="mono">{item.serviceId}</span> · <span className="capitalize">{item.environment}</span>
-                      <span className="lg:hidden">
+                      <span className="mono">{item.serviceId}</span> ·{' '}
+                      <span className="capitalize">{item.environment}</span>
+                      <span className="md:hidden">
                         {' '}· <span className="mono">rev {item.commitSha.slice(0, 7)}</span>
                       </span>
                     </div>
                   </div>
-                  <span className="mono hidden text-[12px] text-[var(--ink-2)] lg:inline">
+                  <span className="mono hidden text-[12px] text-[var(--ink-2)] md:inline">
                     {item.commitSha.slice(0, 7)}
                   </span>
-                  <span className="hidden truncate text-[12.5px] text-[var(--ink-2)] lg:inline">
+                  <span className="hidden truncate text-[12.5px] text-[var(--ink-2)] md:inline">
                     {item.requestedByEmail}
                   </span>
-                  <div className="justify-self-end lg:justify-self-start">
+                  <div className="justify-self-end md:justify-self-start">
                     <StatusPill status={item.status} />
                   </div>
                   <span
-                    className="hidden text-[12px] text-[var(--ink-3)] tabular-nums lg:inline"
+                    className="hidden text-[12px] text-[var(--ink-3)] tabular-nums md:inline"
                     title={item.createdAt}
                   >
                     {formatShortTimestamp(item.createdAt)}
                   </span>
-                  <FiChevronRight className="hidden h-4 w-4 text-[var(--ink-3)] lg:block" aria-hidden="true" />
+                  <FiChevronRight
+                    className="hidden h-4 w-4 text-[var(--ink-3)] lg:block"
+                    aria-hidden="true"
+                  />
                 </Link>
               </li>
             ))}
           </ul>
         </div>
+      )}
+
+      {executorMode === 'disabled' && (
+        <p className="mt-4 flex items-center gap-2 text-[13px] text-[var(--ink-2)]">
+          <FiLock className="h-4 w-4 shrink-0 text-[var(--attn-ink)]" aria-hidden="true" />
+          <span>{COPY.hold.deploymentListNote}</span>
+        </p>
       )}
     </AppShell>
   );
@@ -274,7 +306,7 @@ export default function DeploymentsPage() {
   return (
     <Suspense
       fallback={
-        <AppShell title="Deployments" breadcrumbs={[{ label: 'Deployments' }]}>
+        <AppShell title="Deployments">
           <div className="py-10 text-[13.5px] text-[var(--ink-2)]" role="status">
             Loading deployments…
           </div>

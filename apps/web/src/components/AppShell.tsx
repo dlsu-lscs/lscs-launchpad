@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import {
   FiCheck,
   FiChevronRight,
-  FiClock,
+  FiGitBranch,
   FiLayers,
   FiLogOut,
   FiMonitor,
@@ -23,6 +23,8 @@ import {
   logoutSession,
 } from '@/lib/api';
 import type { SessionPrincipal } from '@/lib/api';
+import { COPY } from '@/lib/copy';
+import { ThemeControl } from './ThemeControl';
 import { useTheme } from './ThemeProvider';
 import type { ThemePref } from './ThemeProvider';
 
@@ -33,18 +35,16 @@ export type BreadcrumbItem = {
 
 const NAV_ITEMS = [
   { href: '/services', label: 'Services', Icon: FiLayers },
-  { href: '/deployments', label: 'Deployments', Icon: FiClock },
+  { href: '/deployments', label: 'Deployments', Icon: FiGitBranch },
 ] as const;
 
 export function AppShell({
   title,
   breadcrumbs,
-  fullBleed = false,
   children,
 }: {
   title: string;
   breadcrumbs?: ReadonlyArray<BreadcrumbItem>;
-  fullBleed?: boolean;
   children: ReactNode;
 }) {
   const pathname = usePathname();
@@ -102,7 +102,7 @@ export function AppShell({
       })
       .catch(() => {
         if (!active) return;
-        setAuthError('Could not verify your session with the Launchpad API.');
+        setAuthError('Could not verify your session with Launchpad.');
       });
     return () => {
       active = false;
@@ -204,12 +204,20 @@ export function AppShell({
     }
   };
 
-  const envIndicator =
+  const envLabel =
     executorMode === 'disabled'
-      ? { label: 'Development · Dispatch held', dot: 'var(--attn-ink)' }
+      ? 'Development · Dispatch held'
       : sessionMode === 'core-v3'
-        ? { label: 'Development', dot: 'var(--ready-ink)' }
-        : { label: 'Development · Fixture', dot: 'var(--hist-ink)' };
+        ? 'Development'
+        : 'Development · Fixture';
+  const envDot =
+    executorMode === 'disabled'
+      ? 'var(--attn-ink)'
+      : sessionMode === 'core-v3'
+        ? 'var(--ready-ink)'
+        : 'var(--hist-ink)';
+
+  const showBreadcrumbs = Boolean(breadcrumbs && breadcrumbs.length >= 2);
 
   const renderMenuItems = (isDrawer: boolean) => (
     <>
@@ -301,7 +309,7 @@ export function AppShell({
   const renderSidebarBody = (isDrawer: boolean) => (
     <>
       {isDrawer ? (
-        <div className="flex h-14 items-center justify-between border-b border-[var(--sidebar-line)] px-4">
+        <div className="flex h-16 items-center justify-between border-b border-[var(--sidebar-line)] px-4">
           <img src="/brand/launchpad-wordmark-ivory.svg" alt="LSCS Launchpad" className="h-[21px] w-auto" />
           <button
             ref={drawerCloseRef}
@@ -320,7 +328,7 @@ export function AppShell({
         <Link
           href="/services"
           aria-label="LSCS Launchpad home"
-          className={`flex h-[52px] items-center overflow-hidden border-b border-[var(--sidebar-line)] ${
+          className={`flex h-16 items-center overflow-hidden border-b border-[var(--sidebar-line)] ${
             collapsed ? 'justify-center px-0' : 'justify-start px-5'
           }`}
         >
@@ -377,7 +385,7 @@ export function AppShell({
         >
           <span
             aria-hidden="true"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] text-[11px] font-bold text-[var(--gold-ink)]"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] text-[11px] font-bold text-[var(--gold-ink)]"
           >
             {initials}
           </span>
@@ -441,8 +449,11 @@ export function AppShell({
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-[52px] items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--sheet)] px-4 md:px-6">
-          <div className="flex min-w-0 items-center gap-2">
+        <header
+          aria-label={title}
+          className="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--canvas)]/95 px-4 backdrop-blur-sm md:px-6 lg:px-8"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               id="sb-desktop-toggle"
@@ -450,7 +461,7 @@ export function AppShell({
               aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
               aria-expanded={!collapsed}
               title="Toggle sidebar (Ctrl+B)"
-              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--ink-2)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--ink)] md:inline-flex"
+              className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--ink-2)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--ink)] md:inline-flex"
             >
               <FiSidebar className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -464,11 +475,11 @@ export function AppShell({
               className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2 text-[13px] font-medium text-[var(--ink)] hover:bg-[var(--hover)] md:hidden"
             >
               <FiSidebar className="h-4 w-4" aria-hidden="true" />
-              <span>Menu</span>
+              <span className="hidden sm:inline">Menu</span>
             </button>
             <span className="h-4 w-px shrink-0 bg-[var(--line)]" aria-hidden="true" />
 
-            {breadcrumbs && breadcrumbs.length > 0 ? (
+            {showBreadcrumbs && breadcrumbs ? (
               <nav aria-label="Breadcrumb" className="min-w-0">
                 <ol className="flex min-w-0 items-center gap-1 text-[13px]">
                   {breadcrumbs.map((crumb, idx) => {
@@ -502,53 +513,47 @@ export function AppShell({
                 </ol>
               </nav>
             ) : (
-              <span className="truncate text-[13.5px] font-semibold text-[var(--ink)]">{title}</span>
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-2)]">
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: envDot }}
+                  aria-hidden="true"
+                />
+                <span className="hidden truncate sm:inline">{envLabel}</span>
+                <span className="truncate sm:hidden">{executorMode === 'disabled' ? 'Held' : 'Dev'}</span>
+              </span>
             )}
           </div>
 
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--well)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-2)]">
-            <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: envIndicator.dot }}
-              aria-hidden="true"
-            />
-            <span className="hidden sm:inline">{envIndicator.label}</span>
-            <span className="sm:hidden">{executorMode === 'disabled' ? 'Held' : 'Dev'}</span>
-          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            <ThemeControl />
+          </div>
         </header>
 
         <main
           id="main"
           tabIndex={-1}
-          className={
-            fullBleed
-              ? 'flex-1 pb-14 focus:outline-none'
-              : 'mx-auto w-full max-w-[1120px] flex-1 px-4 pt-6 pb-14 focus:outline-none md:px-6'
-          }
+          className="mx-auto w-full max-w-[1160px] flex-1 px-4 py-6 focus:outline-none sm:px-6 md:py-8 lg:px-10"
         >
           {authError && !menuOpen && !drawerMenuOpen && (
             <div
               role="alert"
-              className={`${
-                fullBleed ? 'mx-auto mt-4 max-w-[1120px] px-4 md:px-6' : 'mb-4'
-              }`}
+              className="mb-4 rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3.5 py-2.5 text-[13px] text-[var(--danger-ink)]"
             >
-              <div className="rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3.5 py-2.5 text-[13px] text-[var(--danger-ink)]">
-                {authError}
-              </div>
+              {authError}
             </div>
           )}
           {children}
         </main>
 
-        <footer className="mx-auto flex w-full max-w-[1120px] flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-4 py-4 text-[12px] text-[var(--ink-3)] md:px-6">
-          <span>LSCS Launchpad · Governed nonproduction delivery</span>
+        <footer className="mx-auto flex w-full max-w-[1160px] flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-4 py-4 text-[12px] text-[var(--ink-3)] sm:px-6 lg:px-10">
+          <span>{COPY.footer.brand}</span>
           <span>
             {executorMode === 'disabled'
-              ? 'Automated dispatch held · Independent review active'
+              ? COPY.footer.hold
               : executorMode === 'dokploy'
-                ? 'Independent review and readiness verification active'
-                : 'Nonproduction sandbox · Zero live infrastructure calls'}
+                ? COPY.footer.dokploy
+                : COPY.footer.fixture}
           </span>
         </footer>
       </div>

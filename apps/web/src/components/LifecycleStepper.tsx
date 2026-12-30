@@ -1,13 +1,8 @@
-import {
-  FiAlertTriangle,
-  FiCheck,
-  FiClock,
-  FiPauseCircle,
-  FiX,
-} from 'react-icons/fi';
+import { FiAlertTriangle, FiClock, FiLock, FiMinusCircle } from 'react-icons/fi';
 import type { DeploymentExecution, DeploymentIntent } from '@/lib/api';
+import { StatusMark } from './StatusMark';
 
-type StepState = 'done' | 'current' | 'attention' | 'failed' | 'upcoming';
+type StepState = 'done' | 'current' | 'hold' | 'attention' | 'failed' | 'upcoming';
 
 type Step = {
   id: string;
@@ -51,32 +46,32 @@ export function LifecycleStepper({
         ? 'current'
         : 'upcoming';
 
-  let executionState: StepState = 'upcoming';
-  let executionDetail = 'Awaiting approval';
+  let dispatchState: StepState = 'upcoming';
+  let dispatchDetail = 'Not started';
   if (hasReconcile) {
-    executionState = 'attention';
-    executionDetail = 'Needs reconciliation';
+    dispatchState = 'attention';
+    dispatchDetail = 'Needs reconcile';
   } else if (isFailed) {
-    executionState = 'failed';
-    executionDetail = 'Confirmed failed';
+    dispatchState = 'failed';
+    dispatchDetail = 'Confirmed failed';
   } else if (isVerified) {
-    executionState = 'done';
-    executionDetail = executorMode === 'dokploy' ? 'Dispatched (Dokploy)' : 'Dispatched';
+    dispatchState = 'done';
+    dispatchDetail = executorMode === 'dokploy' ? 'Dispatched' : 'Completed';
   } else if (isDispatching) {
-    executionState = 'done';
-    executionDetail = 'Running, verifying';
+    dispatchState = 'done';
+    dispatchDetail = 'Running';
   } else if (approved && executorMode === 'disabled') {
-    executionState = 'attention';
-    executionDetail = 'Dispatch held';
+    dispatchState = 'hold';
+    dispatchDetail = 'On hold';
   } else if (approved) {
-    executionState = 'current';
-    executionDetail = hasExecution ? 'Re-evaluating' : 'Ready to dispatch';
+    dispatchState = 'current';
+    dispatchDetail = hasExecution ? 'Re-evaluating' : 'Ready';
   } else if (rejected) {
-    executionState = 'upcoming';
-    executionDetail = 'Blocked by rejection';
+    dispatchState = 'upcoming';
+    dispatchDetail = 'Blocked';
   }
 
-  const readinessState: StepState = isVerified
+  const verifyState: StepState = isVerified
     ? 'done'
     : isDispatching
       ? 'current'
@@ -84,95 +79,90 @@ export function LifecycleStepper({
 
   const steps: Step[] = [
     {
-      id: 'recorded',
-      title: 'Intent recorded',
-      detail: 'SHA-256 locked',
+      id: 'request',
+      title: 'Request',
+      detail: 'Recorded',
       state: 'done',
     },
     {
       id: 'preflight',
       title: 'Preflight',
-      detail: preflightDone
-        ? 'Checks passed'
-        : preflightFailed
-          ? 'Missing prerequisites'
-          : 'Config & route check',
+      detail: preflightDone ? 'Passed' : preflightFailed ? 'Failed' : 'Pending',
       state: preflightState,
     },
     {
       id: 'review',
-      title: 'Independent review',
-      detail: rejected
-        ? 'Rejected'
-        : approved
-          ? 'Exact hash approved'
-          : 'Awaiting reviewer',
+      title: 'Review',
+      detail: rejected ? 'Rejected' : approved ? 'Approved' : 'Pending',
       state: reviewState,
     },
     {
-      id: 'execution',
-      title: 'Execution',
-      detail: executionDetail,
-      state: executionState,
+      id: 'dispatch',
+      title: 'Dispatch',
+      detail: dispatchDetail,
+      state: dispatchState,
     },
     {
-      id: 'readiness',
-      title: 'Readiness',
-      detail: isVerified
-        ? 'Verified ready'
-        : isDispatching
-          ? 'Pending identity check'
-          : 'Identity & revision',
-      state: readinessState,
+      id: 'verify',
+      title: 'Verify',
+      detail: isVerified ? 'Verified' : isDispatching ? 'Checking' : 'Not started',
+      state: verifyState,
     },
   ];
 
-  const stateBorder: Record<StepState, string> = {
-    done: 'border-t-[var(--ready-ink)]',
-    current: 'border-t-[var(--ink)]',
-    attention: 'border-t-[var(--attn-ink)]',
-    failed: 'border-t-[var(--danger-ink)]',
-    upcoming: 'border-t-[var(--line)]',
-  };
-
-  const stateText: Record<StepState, string> = {
-    done: 'text-[var(--ready-ink)]',
-    current: 'text-[var(--ink)]',
-    attention: 'text-[var(--attn-ink)]',
-    failed: 'text-[var(--danger-ink)]',
+  const detailTone: Record<StepState, string> = {
+    done: 'text-[var(--ink-3)]',
+    current: 'text-[var(--ink)] font-medium',
+    hold: 'text-[var(--attn-ink)] font-medium',
+    attention: 'text-[var(--attn-ink)] font-medium',
+    failed: 'text-[var(--danger-ink)] font-medium',
     upcoming: 'text-[var(--ink-3)]',
   };
 
   return (
     <ol
-      aria-label="Deployment lifecycle"
-      className="grid grid-cols-1 gap-2 sm:grid-cols-5 sm:gap-2.5"
+      aria-label="Release progress"
+      className="grid grid-cols-1 gap-4 sm:grid-cols-5 sm:gap-2"
     >
-      {steps.map((step, index) => {
-        const isCurrent = step.state === 'current' || step.state === 'attention';
-        const Icon =
-          step.state === 'done'
-            ? FiCheck
-            : step.state === 'failed'
-              ? FiX
-              : step.state === 'attention'
-                ? executorMode === 'disabled' && !hasReconcile
-                  ? FiPauseCircle
-                  : FiAlertTriangle
-                : FiClock;
+      {steps.map((step, i) => {
+        const isCurrent =
+          step.state === 'current' || step.state === 'hold' || step.state === 'attention';
+        const lineDone = step.state === 'done';
         return (
           <li
             key={step.id}
             aria-current={isCurrent ? 'step' : undefined}
-            className={`border-t-2 pt-2 ${stateBorder[step.state]}`}
+            className="relative flex items-start gap-3 sm:block"
           >
-            <div className={`flex items-center gap-1.5 text-[12.5px] font-semibold ${stateText[step.state]}`}>
-              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                {index + 1}. {step.title}
-              </span>
+            {i < steps.length - 1 && (
+              <span
+                aria-hidden="true"
+                className={`absolute top-7 bottom-[-16px] left-[13px] w-px sm:top-[13px] sm:right-2 sm:bottom-auto sm:left-8 sm:h-px sm:w-auto ${
+                  lineDone ? 'bg-[var(--ready-ink)]/55' : 'bg-[var(--line)]'
+                }`}
+              />
+            )}
+            <div className="relative z-10 grid h-[27px] w-[27px] shrink-0 place-items-center rounded-full bg-[var(--sheet)]">
+              {step.state === 'done' ? (
+                <StatusMark status="done" size={26} />
+              ) : step.state === 'failed' ? (
+                <StatusMark status="failed" size={26} />
+              ) : step.state === 'hold' ? (
+                <FiLock className="h-[17px] w-[17px] text-[var(--attn-ink)]" aria-hidden="true" />
+              ) : step.state === 'attention' ? (
+                <FiAlertTriangle className="h-[18px] w-[18px] text-[var(--attn-ink)]" aria-hidden="true" />
+              ) : step.state === 'current' ? (
+                <FiClock className="h-[19px] w-[19px] text-[var(--hist-ink)]" aria-hidden="true" />
+              ) : (
+                <FiMinusCircle className="h-[19px] w-[19px] text-[var(--ink-3)]" aria-hidden="true" />
+              )}
             </div>
-            <div className="mt-0.5 pl-5 text-[11.5px] text-[var(--ink-3)]">{step.detail}</div>
+            <div className="sm:mt-2.5">
+              <div className="text-[13.5px] font-semibold leading-tight text-[var(--ink)]">
+                {step.title}
+              </div>
+              <div className={`mt-0.5 text-[12px] ${detailTone[step.state]}`}>{step.detail}</div>
+            </div>
           </li>
         );
       })}
