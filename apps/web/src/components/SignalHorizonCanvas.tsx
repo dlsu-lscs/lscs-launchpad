@@ -136,6 +136,10 @@ export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizon
       const s = stateRef.current;
       s.reduced = reducedMq.matches;
       s.constrained = isConstrainedDevice();
+      const docTheme = document.documentElement.dataset.theme;
+      if (docTheme === 'dark' || docTheme === 'light') {
+        s.theme = docTheme;
+      }
 
       const shouldAnimate = () =>
         !s.reduced && !s.calm && !s.paused && !s.constrained && s.visible && !document.hidden;
@@ -286,6 +290,18 @@ export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizon
       const resizeObserver = new ResizeObserver(resize);
       resizeObserver.observe(host);
 
+      const themeObserver = new MutationObserver(() => {
+        const nextTheme = document.documentElement.dataset.theme;
+        if ((nextTheme === 'dark' || nextTheme === 'light') && nextTheme !== s.theme) {
+          s.theme = nextTheme;
+          s.draw();
+        }
+      });
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme'],
+      });
+
       const intersectionObserver = new IntersectionObserver(([entry]) => {
         s.visible = entry ? entry.isIntersecting : true;
         if (!s.visible) {
@@ -370,6 +386,7 @@ export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizon
         s.rafId = 0;
         s.ensureLoop = () => {};
         s.draw = () => {};
+        themeObserver.disconnect();
         resizeObserver.disconnect();
         intersectionObserver.disconnect();
         window.removeEventListener('pointermove', onPointerMove);
