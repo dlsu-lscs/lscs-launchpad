@@ -10,6 +10,8 @@ import {
   FiLoader,
   FiMonitor,
   FiMoon,
+  FiPause,
+  FiPlay,
   FiRefreshCw,
   FiShield,
   FiSun,
@@ -84,6 +86,7 @@ function SignInExperience() {
 
   const [sessionStatus, setSessionStatus] = useState<SessionStatus>('loading');
   const [busy, setBusy] = useState(false);
+  const [motionPaused, setMotionPaused] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const checkSession = useCallback(async () => {
@@ -181,9 +184,30 @@ function SignInExperience() {
         Skip to sign in
       </a>
 
-      <SignalHorizonCanvas ref={horizonRef} theme={resolved} calm={isRecoveryState} />
+      <SignalHorizonCanvas
+        ref={horizonRef}
+        theme={resolved}
+        calm={isRecoveryState}
+        paused={motionPaused}
+      />
 
-      <div className="relative z-10 flex items-center justify-end px-5 pt-4 sm:px-7 sm:pt-5">
+      <div className="relative z-10 flex items-center justify-end gap-2 px-5 pt-4 sm:px-7 sm:pt-5">
+        {!isRecoveryState && (
+          <button
+            type="button"
+            aria-label={motionPaused ? 'Resume background motion' : 'Pause background motion'}
+            aria-pressed={motionPaused}
+            title={motionPaused ? 'Resume background motion' : 'Pause background motion'}
+            onClick={() => setMotionPaused((p) => !p)}
+            className="lp-horizon-toggle lp-horizon-toggle-btn inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg"
+          >
+            {motionPaused ? (
+              <FiPlay className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <FiPause className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+        )}
         <ThemeSwitcher />
       </div>
 

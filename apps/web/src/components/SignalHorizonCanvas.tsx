@@ -3,7 +3,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import {
   AMBIENT_FRAME_MS,
-  MOTION_DURATION,
   clamp,
   isConstrainedDevice,
   smoothstep,
@@ -18,6 +17,8 @@ export type SignalHorizonCanvasProps = {
   theme: 'light' | 'dark';
   /** Suppresses reactive animation during error/recovery states. */
   calm?: boolean;
+  /** User-controlled pause toggle (WCAG 2.2.2). */
+  paused?: boolean;
 };
 
 type Rgb = readonly [number, number, number];
@@ -57,46 +58,48 @@ type RenderState = {
   emphasisTarget: number;
   fieldTime: number;
   rafId: number;
-  until: number;
   lastTick: number;
   visible: boolean;
   theme: 'light' | 'dark';
   calm: boolean;
+  paused: boolean;
   reduced: boolean;
   constrained: boolean;
   data: ImageData | null;
-  animate: (ms?: number) => void;
+  ensureLoop: () => void;
   draw: () => void;
 };
 
 /**
  * Dependency-free ordered 4x4 Bayer Canvas 2D renderer for the Signal Horizon
  * entry environment. Strictly decorative (pointer-events: none, aria-hidden).
- * Stops animation when idle, offscreen, hidden, calm, or under reduced motion.
+ * Provides gentle continuous ambient drift, responsive cursor displacement,
+ * and purposeful emphasis on Google CTA hover/focus. Pauses automatically when
+ * hidden, offscreen, user-paused, calm, constrained, or under reduced motion.
  */
 export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizonCanvasProps>(
-  function SignalHorizonCanvas({ theme, calm = false }, ref) {
+  function SignalHorizonCanvas({ theme, calm = false, paused = false }, ref) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const stateRef = useRef<RenderState>({
-      mouseX: 0.8,
-      mouseY: 0.84,
-      targetX: 0.8,
-      targetY: 0.84,
+      mouseX: 0.78,
+      mouseY: 0.8,
+      targetX: 0.78,
+      targetY: 0.8,
       power: 0,
       powerTarget: 0,
       emphasis: 0,
       emphasisTarget: 0,
       fieldTime: 0,
       rafId: 0,
-      until: 0,
       lastTick: 0,
       visible: true,
       theme,
       calm,
+      paused,
       reduced: false,
       constrained: false,
       data: null,
-      animate: () => {},
+      ensureLoop: () => {},
       draw: () => {},
     });
 
@@ -106,9 +109,7 @@ export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizon
         setEmphasis(active: boolean) {
           const s = stateRef.current;
           s.emphasisTarget = active ? 1 : 0;
-          if (!s.reduced && !s.calm && !s.constrained) {
-            s.animate(active ? MOTION_DURATION.ambientFocus : 1100);
-          }
+          s.ensureLoop();
         },
       }),
       []
@@ -136,7 +137,10 @@ export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizon
       s.reduced = reducedMq.matches;
       s.constrained = isConstrainedDevice();
 
-      const stopLoop = (mode: 'resting' | 'reduced' | 'static' | 'paused') => {
+      const shouldAnimate = () =>
+        !s.reduced && !s.calm && !s.paused && !s.constrained && s.visible && !document.hidden;
+
+      const stopLoop = (mode: 'paused' | 'reduced' | 'static') => {
         if (s.rafId) {
           cancelAnimationFrame(s.rafId);
           s.rafId = 0;
@@ -155,58 +159,75 @@ export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizon
         const t = s.fieldTime / 1000;
         const px = s.mouseX;
         const py = s.mouseY;
-        const power = s.reduced || s.calm || s.constrained ? 0 : s.power;
-        const emphasis = s.reduced || s.calm || s.constrained ? 0 : s.emphasis;
+        const activeMotion = !s.reduced && !s.calm && !s.constrained;
+        const power = activeMotion ? s.power : 0;
+        const emphasis = activeMotion ? s.emphasis : 0;
         const aspect = w / h;
-        const edgeGain = s.theme === 'dark' ? 0.055 : 0.04;
-        const fieldScale = s.theme === 'dark' ? 0.6 : 0.58;
-        const goldLift = s.theme === 'dark' ? 0.68 : 0.78;
+        const edgeGain = s.theme === 'dark' ? 0.065 : 0.045;
+        const fieldScale = s.theme === 'dark' ? 0.62 : 0.58;
+        const goldLift = (s.theme === 'dark' ? 0.68 : 0.78) + emphasis * 0.20;
         const isPortrait = h > w;
         const waveBase = isPortrait ? 0.96 : 0.84;
         const waveSlope = isPortrait ? 0.14 : 0.245;
         const goldVStart = isPortrait ? 0.84 : 0.72;
-        const lowVStart = isPortrait ? 0.80 : 0.71;
+        const lowVStart = isPortrait ? 0.80 : 0.70;
         const sideGain = w < 100 ? edgeGain * 0.4 : edgeGain;
+        const breath = 0.88 + 0.12 * Math.sin(t * 0.95);
 
         for (let y = 0; y < h; y++) {
           const v = h > 1 ? y / (h - 1) : 0;
           const bayerRow = (y & 3) * 4;
-          const low = smoothstep(isPortrait ? 0.78 : 0.62, 1, v);
-          const lowZone = 0.8 * smoothstep(lowVStart, 0.99, v);
+          const low = smoothstep(isPortrait ? 0.78 : 0.64, 1, v);
+          const lowZone = 0.82 * smoothstep(lowVStart, 0.99, v);
 
           for (let x = 0; x < w; x++) {
             const u = w > 1 ? x / (w - 1) : 0;
-            // Quiet center around auth column; rising wave along right/bottom horizon.
+            const distFromCenter = Math.abs(u - 0.5) * 2;
+            const edge = smoothstep(isPortrait ? 0.76 : 0.58, 1, distFromCenter);
+            const central = smoothstep(
+              isPortrait ? 0.44 : 0.31,
+              isPortrait ? 0.92 : 0.82,
+              distFromCenter + lowZone
+            );
+
+            // Smooth localized cursor displacement (ripple field).
+            const dx = (u - px) * aspect;
+            const dy = v - py;
+            const d2 = dx * dx + dy * dy;
+            const reactive = power > 0.002 ? Math.exp(-d2 * 6.0) * power : 0;
+            const ripple =
+              reactive > 0.01 ? reactive * Math.sin(Math.sqrt(d2) * 16 - t * 3.2) * 0.035 : 0;
+
+            // Quiet center around auth column; continuously drifting horizon along right/bottom.
             const wave =
               waveBase -
               waveSlope * u +
-              (isPortrait ? 0.055 : 0.1) * Math.sin(u * 5.4 + t * 0.46) +
-              (isPortrait ? 0.02 : 0.035) * Math.cos(u * 13 - t * 0.63);
-            const distFromCenter = Math.abs(u - 0.5) * 2;
-            const edge = smoothstep(isPortrait ? 0.76 : 0.6, 1, distFromCenter);
-            const central = smoothstep(isPortrait ? 0.44 : 0.32, isPortrait ? 0.92 : 0.83, distFromCenter + lowZone);
-            const dx = (u - px) * aspect;
-            const dy = v - py;
-            const reactive =
-              power > 0.001 ? Math.exp(-(dx * dx + dy * dy) * 12) * power : 0;
+              (isPortrait ? 0.055 : 0.105) * Math.sin(u * 5.4 + t * 0.72) +
+              (isPortrait ? 0.022 : 0.038) * Math.cos(u * 13 - t * 0.96) -
+              emphasis * 0.038 * smoothstep(0.45, 1, u) -
+              ripple;
+
             const field =
-              smoothstep(-0.12, 0.23, v - wave + reactive * 0.085 + emphasis * 0.025) *
+              smoothstep(-0.13, 0.22, v - wave + reactive * 0.14 + emphasis * 0.038) *
               central;
             const crest =
               0.38 *
-              Math.exp(-Math.pow((v - wave - 0.01 + reactive * 0.045) * 13, 2)) *
+              Math.exp(-Math.pow((v - wave - 0.01 + reactive * 0.06) * 12, 2)) *
               central;
             const gold =
-              smoothstep(0.57, 1, u) *
-              smoothstep(goldVStart, 1, v) *
-              (0.9 + 0.11 * Math.sin(t * 0.55 + u * 7));
-            const side = sideGain * edge * (0.8 + 0.2 * Math.sin(t * 0.28 + v * 4));
+              smoothstep(0.56 - emphasis * 0.06, 1, u) *
+              smoothstep(goldVStart - emphasis * 0.04, 1, v) *
+              (breath + 0.12 * Math.sin(t * 1.05 + u * 6.5));
+            const side = sideGain * edge * (0.78 + 0.22 * Math.sin(t * 0.52 + v * 5));
+            // Subtle perceptible shimmer wherever cursor glides, staying quiet over center text.
+            const cursorGlow = reactive * (0.16 * central + (s.theme === 'dark' ? 0.045 : 0.035));
+
             const intensity = clamp(
               (field * fieldScale +
-                crest * 0.2 +
+                crest * 0.20 +
                 side +
-                reactive * 0.09 * central +
-                emphasis * 0.1 * low * central) *
+                cursorGlow +
+                emphasis * 0.095 * low * central * smoothstep(0.35, 1, u)) *
                 (1 + gold * goldLift)
             );
             const val = intensity * lastIdx;
@@ -227,36 +248,31 @@ export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizon
 
       const tick = (now: number) => {
         s.rafId = 0;
-        if (!s.visible || document.hidden || s.reduced || s.calm || s.constrained) {
-          stopLoop(s.reduced ? 'reduced' : s.calm || s.constrained ? 'static' : 'paused');
+        if (!shouldAnimate()) {
+          stopLoop(s.reduced ? 'reduced' : s.paused || !s.visible || document.hidden ? 'paused' : 'static');
           return;
         }
         if (now - s.lastTick >= AMBIENT_FRAME_MS) {
-          const dt = s.lastTick ? Math.min(now - s.lastTick, 45) : 16;
+          const dt = s.lastTick ? Math.min(now - s.lastTick, 50) : 16;
           s.lastTick = now;
           s.fieldTime += dt;
-          s.mouseX += (s.targetX - s.mouseX) * 0.08;
-          s.mouseY += (s.targetY - s.mouseY) * 0.08;
-          s.power += (s.powerTarget - s.power) * 0.075;
-          s.emphasis += (s.emphasisTarget - s.emphasis) * 0.08;
+          s.mouseX += (s.targetX - s.mouseX) * 0.18;
+          s.mouseY += (s.targetY - s.mouseY) * 0.18;
+          s.power += (s.powerTarget - s.power) * 0.16;
+          s.emphasis += (s.emphasisTarget - s.emphasis) * 0.18;
           draw();
         }
-        if (now < s.until) {
-          s.rafId = requestAnimationFrame(tick);
-        } else {
-          stopLoop('resting');
-        }
+        s.rafId = requestAnimationFrame(tick);
       };
 
-      const animate = (ms: number = MOTION_DURATION.ambientInteract) => {
-        if (s.reduced || s.calm || s.constrained || !s.visible || document.hidden) return;
+      const ensureLoop = () => {
+        if (!shouldAnimate()) return;
         canvas.dataset.horizonState = 'animating';
-        s.until = Math.max(s.until, performance.now() + ms);
         if (!s.rafId) {
           s.rafId = requestAnimationFrame(tick);
         }
       };
-      s.animate = animate;
+      s.ensureLoop = ensureLoop;
 
       const resize = () => {
         const rect = host.getBoundingClientRect();
@@ -274,41 +290,46 @@ export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizon
         s.visible = entry ? entry.isIntersecting : true;
         if (!s.visible) {
           stopLoop('paused');
+        } else {
+          ensureLoop();
         }
       });
       intersectionObserver.observe(host);
 
+      let touchTimer = 0;
       const onPointerMove = (e: PointerEvent) => {
-        if (s.reduced || s.calm || s.constrained || e.pointerType === 'touch') return;
+        if (s.reduced || s.calm || s.paused || s.constrained || e.pointerType === 'touch') return;
         const r = host.getBoundingClientRect();
         if (r.width <= 0 || r.height <= 0) return;
         s.targetX = clamp((e.clientX - r.left) / r.width);
         s.targetY = clamp((e.clientY - r.top) / r.height);
         s.powerTarget = 1;
-        animate(MOTION_DURATION.ambientInteract);
+        ensureLoop();
       };
 
       const onPointerDown = (e: PointerEvent) => {
-        if (s.reduced || s.calm || s.constrained || e.pointerType !== 'touch') return;
+        if (s.reduced || s.calm || s.paused || s.constrained || e.pointerType !== 'touch') return;
         const r = host.getBoundingClientRect();
         if (r.width <= 0 || r.height <= 0) return;
         s.targetX = clamp((e.clientX - r.left) / r.width);
         s.targetY = clamp((e.clientY - r.top) / r.height);
-        s.powerTarget = 0.7;
-        animate(MOTION_DURATION.ambientTouch);
-        window.setTimeout(() => {
+        s.powerTarget = 0.85;
+        ensureLoop();
+        if (touchTimer) window.clearTimeout(touchTimer);
+        touchTimer = window.setTimeout(() => {
           s.powerTarget = 0;
-        }, 280);
+        }, 420);
       };
 
       const onPointerLeave = () => {
         s.powerTarget = 0;
-        animate(1100);
       };
 
       const onVisibilityChange = () => {
         if (document.hidden) {
           stopLoop('paused');
+        } else {
+          ensureLoop();
         }
       };
 
@@ -321,8 +342,8 @@ export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizon
           s.emphasisTarget = 0;
           stopLoop('reduced');
           draw();
-        } else if (!s.calm && !s.constrained) {
-          animate(MOTION_DURATION.ambientInteract);
+        } else {
+          ensureLoop();
         }
       };
 
@@ -337,14 +358,17 @@ export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizon
         stopLoop('reduced');
       } else if (s.calm || s.constrained) {
         stopLoop('static');
+      } else if (s.paused) {
+        stopLoop('paused');
       } else {
-        animate(MOTION_DURATION.ambientIntro);
+        ensureLoop();
       }
 
       return () => {
         if (s.rafId) cancelAnimationFrame(s.rafId);
+        if (touchTimer) window.clearTimeout(touchTimer);
         s.rafId = 0;
-        s.animate = () => {};
+        s.ensureLoop = () => {};
         s.draw = () => {};
         resizeObserver.disconnect();
         intersectionObserver.disconnect();
@@ -356,26 +380,33 @@ export const SignalHorizonCanvas = forwardRef<SignalHorizonHandle, SignalHorizon
       };
     }, []);
 
-    // Re-draw immediately when theme or calm mode changes without re-mounting the canvas.
+    // Sync theme, calm, and user-pause toggles without remounting the canvas.
     useEffect(() => {
       const canvas = canvasRef.current;
       const s = stateRef.current;
       s.theme = theme;
       s.calm = calm;
+      s.paused = paused;
       if (!canvas || !s.data) return;
-      if (s.calm || s.reduced || s.constrained) {
+      if (s.reduced || s.calm || s.paused || s.constrained) {
         if (s.rafId) {
           cancelAnimationFrame(s.rafId);
           s.rafId = 0;
         }
-        s.power = 0;
-        s.powerTarget = 0;
-        s.emphasis = 0;
-        s.emphasisTarget = 0;
-        canvas.dataset.horizonState = s.reduced ? 'reduced' : 'static';
+        s.lastTick = 0;
+        if (s.reduced || s.calm || s.constrained) {
+          s.power = 0;
+          s.powerTarget = 0;
+          s.emphasis = 0;
+          s.emphasisTarget = 0;
+        }
+        canvas.dataset.horizonState = s.reduced ? 'reduced' : s.paused ? 'paused' : 'static';
+        s.draw();
+      } else {
+        s.draw();
+        s.ensureLoop();
       }
-      s.draw();
-    }, [theme, calm]);
+    }, [theme, calm, paused]);
 
     return (
       <canvas
