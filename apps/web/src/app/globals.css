@@ -49,12 +49,22 @@
   --focus: #1D4ED8;
   --focus-on-dark: #E9B949;
   --ready-ink: #166534;
+  --ready-bg: #E9F4EC;
+  --ready-border: #B4DABF;
   --hist-ink: #1E40AF;
-  --unver-ink: #475569;
+  --hist-bg: #EAF0FB;
+  --hist-border: #BACDF2;
+  --unver-ink: #43536B;
+  --unver-bg: #ECEAE4;
+  --unver-border: #D2CEC4;
   --attn-ink: #9A3412;
   --attn-bg: #FCECE4;
+  --attn-border: #E8C0AB;
   --danger-ink: #991B1B;
   --danger-bg: #FEECEC;
+  --danger-border: #EABABA;
+  --accent-pixel-gold: #C8921B;
+  --accent-pixel-navy: #172B49;
   --shadow-sheet: 0 1px 2px rgba(23, 43, 73, 0.06);
   --shadow-overlay: 0 10px 28px rgba(23, 43, 73, 0.14), 0 1px 3px rgba(23, 43, 73, 0.08);
 }
@@ -83,12 +93,22 @@ html[data-theme="dark"] {
   --focus: #E9B949;
   --focus-on-dark: #E9B949;
   --ready-ink: #86EFAC;
+  --ready-bg: rgba(34, 197, 94, 0.12);
+  --ready-border: rgba(134, 239, 172, 0.28);
   --hist-ink: #93C5FD;
-  --unver-ink: #B4C0D2;
+  --hist-bg: rgba(59, 130, 246, 0.14);
+  --hist-border: rgba(147, 197, 253, 0.30);
+  --unver-ink: #C2CFE0;
+  --unver-bg: rgba(148, 163, 184, 0.12);
+  --unver-border: rgba(194, 207, 224, 0.24);
   --attn-ink: #FDBA74;
   --attn-bg: rgba(249, 115, 22, 0.16);
+  --attn-border: rgba(253, 186, 116, 0.32);
   --danger-ink: #FCA5A5;
   --danger-bg: rgba(239, 68, 68, 0.16);
+  --danger-border: rgba(252, 165, 165, 0.30);
+  --accent-pixel-gold: #E9B949;
+  --accent-pixel-navy: #8CA4C4;
   --shadow-sheet: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-overlay: 0 14px 36px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(242, 239, 231, 0.08);
   --horizon-base: #0F1929;
@@ -334,6 +354,116 @@ html[data-theme="dark"] .lp-btn-primary {
   border-color: var(--gold);
 }
 .lp-btn-primary:hover { filter: brightness(1.06); }
+.lp-btn-primary:active:not(:disabled) { transform: translateY(1px); }
+
+/* Static, source-backed React Bits Dither catalog texture (zero runtime WebGL). */
+.catalog-texture {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 48%;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 82%);
+  mask-image: linear-gradient(to right, transparent, #000 82%);
+  opacity: 0.78;
+}
+.catalog-texture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 82% center;
+}
+@media (max-width: 640px) {
+  .catalog-texture {
+    width: 30%;
+    opacity: 0.34;
+  }
+}
+
+/* Segmented appearance slider (GPU-only transform) */
+.lp-theme-slider {
+  transform: translateX(calc(var(--active-idx, 0) * 100%));
+  transition: transform var(--dur-std) var(--ease-prod);
+}
+
+/* Pure-CSS StatusMark settle & stroke-draw (adapted from React Bits StatusMark) */
+@keyframes sm-settle {
+  0% { transform: scale(1); }
+  25% { transform: scale(0.9); }
+  60% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+@keyframes sm-draw {
+  from { stroke-dashoffset: 1; opacity: 0.4; }
+  to { stroke-dashoffset: 0; opacity: 1; }
+}
+.lp-status-mark-ring {
+  fill-opacity: 0;
+  stroke-opacity: 0.45;
+  transition: fill-opacity var(--dur-std) var(--ease-prod), stroke-opacity var(--dur-std) var(--ease-prod);
+}
+.lp-status-mark[data-status="done"] .lp-status-mark-ring,
+.lp-status-mark[data-status="failed"] .lp-status-mark-ring {
+  fill-opacity: 0.08;
+  stroke-opacity: 1;
+}
+.lp-status-mark[data-status="done"],
+.lp-status-mark[data-status="failed"] {
+  animation: sm-settle 320ms var(--ease-settle) both;
+}
+.lp-status-mark-glyph {
+  stroke-dasharray: 1 2;
+  animation: sm-draw 220ms var(--ease-settle) both;
+}
+
+/* Hairline catalog table hover & focus feedback */
+.lp-table-row {
+  transition: background-color var(--dur-micro) var(--ease-prod);
+}
+.lp-table-row:hover {
+  background-color: var(--hover);
+}
+
+/* Restrained entrance for menus, drawers, dialogs, and inline panels (GPU-only) */
+@keyframes lp-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes lp-drawer-in {
+  from {
+    opacity: 0.7;
+    transform: translateX(-12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.lp-animate-in {
+  animation: lp-fade-in var(--dur-std) var(--ease-settle) both;
+}
+.lp-drawer-in {
+  animation: lp-drawer-in var(--dur-std) var(--ease-settle) both;
+}
+
+/* Clean progressive-disclosure chevron rotation */
+.lp-disclosure summary {
+  list-style: none;
+}
+.lp-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+.lp-disclosure[open] .lp-disclosure-chevron {
+  transform: rotate(90deg);
+}
+.lp-disclosure-chevron {
+  transition: transform var(--dur-micro) var(--ease-prod);
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

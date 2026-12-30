@@ -31,9 +31,19 @@ Defined in `apps/web/src/lib/motion.ts` and mirrored as CSS custom properties in
 6. **Recovery states stay calm:** On error, denied, cancelled, or session-expired views, pass `calm={true}` to suppress reactive ambient motion so users focus on actionable recovery.
 7. **Privacy:** Pointer coordinates are interpolated strictly in memory for local rendering and are never stored, logged, or transmitted.
 
-## Future Authenticated Surface Guidance
+## Three-Level Expression Hierarchy
 
-When extending motion to authenticated workflows, reuse `--dur-micro` / `--dur-std` and `--ease-prod`:
-- Service catalog search/filtering: subtle instant list updates with `opacity` transition only where content swaps cleanly.
-- Deployment request & review feedback: crisp pressed (`translateY(1px)`) and confirmation feedback without blocking controls or adding decorative spinners.
-- Release verification states: pair icon, text, and color changes with restrained state transitions rather than pulsing badges or looping motion.
+Launchpad keeps motion and visual expression proportional to user intent:
+
+1. **Level 1 — Authentication (`/sign-in`):** Expressive entry environment featuring the interactive ordered 4×4 Bayer canvas (`SignalHorizonCanvas`) with WCAG 2.2.2 Pause/Resume control and calm recovery fallbacks.
+2. **Level 2 — Authenticated Arrival (`/services`):** Restrained brand continuity via static source-backed React Bits Dither PNG renders (`catalog-dither-light.png` / `catalog-dither-dark.png`, zero runtime WebGL, zero JavaScript animation, zero `requestAnimationFrame` loops) masked softly into the right edge of the arrival card.
+3. **Level 3 — Operational Workflows (`/services/[id]`, `/deployments`, `/deployments/[id]`):** Calm, high-clarity surfaces driven by spacing, typography, hairline dividers, progressive disclosure (`<details>`), and a connected 5-stage `LifecycleStepper` using pure-CSS SVG `StatusMark` geometry.
+
+## Authenticated Workspace Guidelines
+
+- **Zero extra animation engines:** `StatusMark` (adapted from React Bits `StatusMark.tsx`) and `ThemeControl` (sliding pill inspired by Motion Primitives `AnimatedBackground`) are implemented in pure CSS + SVG with zero `motion` or `gsap` runtime dependencies. Live WebGL `Dither`, `SpotlightCard`, `BlurText`, `AnimatedContent`, and `ComponentLab` stay strictly out of production routes and bundles.
+- **Surfaces & hierarchy:** Group related decision context inside calm bordered sheets and hairline divider rows. Reserve modal confirmation (`Review request`) for reviewing exact immutable deployment parameters before submission.
+- **Status communication:** Pair every semantic state (`StatusPill`, `LifecycleStepper`, `StatusMark`) with a distinct icon, clear text label, and verified WCAG AA contrast (`>= 4.5:1`) in both Light and Dark themes. Never communicate status with color alone, and never place `#E9B949` gold text directly on `#F5F3ED` Warm Ivory.
+- **Restrained motion:** Use GPU-composited transitions (`transform`, `opacity`, `var(--dur-std)`) for the segmented appearance toggle, popovers, drawers, and newly revealed confirmation/reconciliation/readiness panels (`lp-animate-in`, `lp-drawer-in`, `lp-theme-slider`). Authenticated routes run zero persistent `requestAnimationFrame` loops and respect `prefers-reduced-motion: reduce` (`0ms` duration).
+- **Copy & provenance:** Follow `apps/web/src/lib/copy.ts` for plain-English wording free of backend implementation jargon. Surface real backend status derived from `/api/v1/services` and `/api/v1/intents`, show full untruncated immutable hashes/digests on detail and review views, and clearly distinguish synthetic/fixture modes and active security holds (`EXECUTOR_MODE=disabled`).
+- **Action emphasis:** Highlight only the single next permitted lifecycle action with `.lp-btn-primary` so completed (`verified_ready`), rejected, or held states stay visually calm.

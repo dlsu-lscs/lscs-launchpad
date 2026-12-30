@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   FiCheck,
-  FiClock,
+  FiChevronRight,
+  FiGitBranch,
   FiLayers,
   FiLogOut,
   FiMonitor,
@@ -22,15 +23,30 @@ import {
   logoutSession,
 } from '@/lib/api';
 import type { SessionPrincipal } from '@/lib/api';
+import { COPY } from '@/lib/copy';
+import { ThemeControl } from './ThemeControl';
 import { useTheme } from './ThemeProvider';
 import type { ThemePref } from './ThemeProvider';
 
+export type BreadcrumbItem = {
+  label: string;
+  href?: string;
+};
+
 const NAV_ITEMS = [
   { href: '/services', label: 'Services', Icon: FiLayers },
-  { href: '/deployments', label: 'Deployments', Icon: FiClock },
+  { href: '/deployments', label: 'Deployments', Icon: FiGitBranch },
 ] as const;
 
-export function AppShell({ title, children }: { title: string; children: ReactNode }) {
+export function AppShell({
+  title,
+  breadcrumbs,
+  children,
+}: {
+  title: string;
+  breadcrumbs?: ReadonlyArray<BreadcrumbItem>;
+  children: ReactNode;
+}) {
   const pathname = usePathname();
   const { pref, setPref } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
@@ -44,6 +60,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
   const [executorMode, setExecutorMode] = useState<'fixture' | 'dokploy' | 'disabled' | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
   const drawerBtnRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
 
@@ -86,12 +103,11 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
       })
       .catch(() => {
         if (!active) return;
-        setAuthError('Could not verify your session with the Launchpad API.');
+        setAuthError('Could not verify your session with Launchpad.');
       });
     return () => {
       active = false;
     };
-    // Verify session once per shell mount; API routes enforce auth on every request.
   }, []);
 
   const toggleCollapse = () => {
@@ -138,7 +154,33 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
   }, [menuOpen]);
 
   useEffect(() => {
-    if (drawerOpen) drawerCloseRef.current?.focus();
+    if (!drawerOpen) return;
+    drawerCloseRef.current?.focus();
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onTrap = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !drawerRef.current) return;
+      const focusables = Array.from(
+        drawerRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null);
+      if (focusables.length === 0) return;
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      if (e.shiftKey && (document.activeElement === first || !drawerRef.current.contains(document.activeElement))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !drawerRef.current.contains(document.activeElement))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onTrap);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', onTrap);
+    };
   }, [drawerOpen]);
 
   const displayName = principal?.fullName.replace(/\s*\(Synthetic\)\s*/i, '') ?? 'Loading session…';
@@ -189,6 +231,25 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
     }
   };
 
+  const envLabel =
+    executorMode === null
+      ? 'Development'
+      : executorMode === 'disabled'
+        ? 'Development · Dispatch held'
+        : sessionMode === 'core-v3'
+          ? 'Development'
+          : 'Development · Fixture';
+  const envDot =
+    executorMode === null
+      ? 'var(--ink-3)'
+      : executorMode === 'disabled'
+        ? 'var(--attn-ink)'
+        : sessionMode === 'core-v3'
+          ? 'var(--ready-ink)'
+          : 'var(--hist-ink)';
+
+  const showBreadcrumbs = Boolean(breadcrumbs && breadcrumbs.length >= 2);
+
   const renderMenuItems = (isDrawer: boolean) => (
     <>
       <div className="mb-1 border-b border-[var(--line)] px-2.5 py-2">
@@ -211,7 +272,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
               role="menuitemradio"
               aria-checked={principal?.email === p.email}
               onClick={() => void handleSwitchPersona(p.email)}
-              className={`flex w-full items-center justify-between rounded px-2.5 text-left text-[13px] hover:bg-[var(--hover)] ${
+              className={`flex w-full items-center justify-between rounded px-2.5 text-left text-[13px] transition-colors hover:bg-[var(--hover)] ${
                 isDrawer ? 'min-h-11 py-2' : 'py-1.5'
               }`}
             >
@@ -241,7 +302,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
               triggerRef.current?.focus();
             }
           }}
-          className={`flex w-full items-center justify-between rounded px-2.5 text-left text-[13px] hover:bg-[var(--hover)] ${
+          className={`flex w-full items-center justify-between rounded px-2.5 text-left text-[13px] transition-colors hover:bg-[var(--hover)] ${
             isDrawer ? 'min-h-11 py-2' : 'py-1.5'
           }`}
         >
@@ -258,7 +319,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
         role="menuitem"
         disabled={signingOut}
         onClick={() => void handleSignOut()}
-        className={`flex w-full items-center gap-2 rounded px-2.5 text-left text-[13px] hover:bg-[var(--hover)] disabled:opacity-50 ${
+        className={`flex w-full items-center gap-2 rounded px-2.5 text-left text-[13px] transition-colors hover:bg-[var(--hover)] disabled:opacity-50 ${
           isDrawer ? 'min-h-11 py-2' : 'py-1.5'
         }`}
       >
@@ -268,7 +329,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
       {authError && (
         <div
           role="alert"
-          className="mt-1.5 rounded border border-[var(--danger-ink)]/30 bg-[var(--danger-bg)] px-2.5 py-2 text-[12px] text-[var(--danger-ink)]"
+          className="mt-1.5 rounded border border-[var(--danger-border)] bg-[var(--danger-bg)] px-2.5 py-2 text-[12px] text-[var(--danger-ink)]"
         >
           {authError}
         </div>
@@ -279,8 +340,8 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
   const renderSidebarBody = (isDrawer: boolean) => (
     <>
       {isDrawer ? (
-        <div className="flex h-14 items-center justify-between border-b border-[var(--sidebar-line)] px-3.5">
-          <img src="/brand/launchpad-wordmark-ivory.svg" alt="LSCS Launchpad" className="h-[22px] w-auto" />
+        <div className="flex h-16 items-center justify-between border-b border-[var(--sidebar-line)] px-4">
+          <img src="/brand/launchpad-wordmark-ivory.svg" alt="LSCS Launchpad" className="h-[21px] w-auto" />
           <button
             ref={drawerCloseRef}
             type="button"
@@ -298,19 +359,21 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
         <Link
           href="/services"
           aria-label="LSCS Launchpad home"
-          className="flex h-[52px] items-center justify-center border-b border-[var(--sidebar-line)] px-4 overflow-hidden"
+          className={`flex h-16 items-center overflow-hidden border-b border-[var(--sidebar-line)] ${
+            collapsed ? 'justify-center px-0' : 'justify-start px-5'
+          }`}
         >
           {collapsed ? (
             <img src="/brand/launchpad-rocket-l-ivory.svg" alt="" className="h-6 w-6" />
           ) : (
-            <img src="/brand/launchpad-wordmark-ivory.svg" alt="LSCS Launchpad" className="h-[22px] w-auto" />
+            <img src="/brand/launchpad-wordmark-ivory.svg" alt="LSCS Launchpad" className="h-[21px] w-auto" />
           )}
         </Link>
       )}
 
-      <div className="flex-1 overflow-y-auto px-2.5 py-3.5">
+      <div className="flex-1 overflow-y-auto px-2.5 py-4">
         {(!collapsed || isDrawer) && (
-          <div className="px-2.5 pb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--sidebar-muted)]">
+          <div className="px-2.5 pb-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--sidebar-muted)]">
             Platform
           </div>
         )}
@@ -347,13 +410,13 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
           aria-expanded={isDrawer ? drawerMenuOpen : menuOpen}
           aria-label="Account and appearance menu"
           onClick={() => (isDrawer ? setDrawerMenuOpen((o) => !o) : setMenuOpen((o) => !o))}
-          className={`flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-[var(--sidebar-ink)] hover:bg-[var(--sidebar-hover)] ${
+          className={`flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-[var(--sidebar-ink)] transition-colors hover:bg-[var(--sidebar-hover)] ${
             collapsed && !isDrawer ? 'justify-center px-0' : 'justify-between'
           }`}
         >
           <span
             aria-hidden="true"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] text-[11px] font-bold text-[var(--gold-ink)]"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] text-[11px] font-bold text-[var(--gold-ink)]"
           >
             {initials}
           </span>
@@ -374,7 +437,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
           <div
             role="menu"
             aria-label="Account and appearance"
-            className="lp-popover absolute bottom-full left-2.5 z-50 mb-2 w-60 p-1.5"
+            className="lp-popover lp-animate-in absolute bottom-full left-2.5 z-50 mb-2 w-60 p-1.5"
           >
             {renderMenuItems(false)}
           </div>
@@ -384,7 +447,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
           <div
             role="menu"
             aria-label="Mobile account and appearance"
-            className="lp-popover mt-2 w-full p-1.5"
+            className="lp-popover lp-animate-in mt-2 w-full p-1.5"
           >
             {renderMenuItems(true)}
           </div>
@@ -394,7 +457,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
   );
 
   return (
-    <div className="flex min-h-svh bg-[var(--canvas)] text-[var(--ink)]">
+    <div data-lp-shell-root className="flex min-h-svh bg-[var(--canvas)] text-[var(--ink)]">
       <a className="skip" href="#main">Skip to main content</a>
 
       <aside className="lp-sidebar sticky top-0 hidden h-svh shrink-0 flex-col md:flex" aria-label="Workspace navigation">
@@ -410,14 +473,17 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
               drawerBtnRef.current?.focus();
             }}
           />
-          <aside className="lp-sidebar fixed inset-y-0 left-0 flex w-[min(280px,84vw)] flex-col shadow-2xl">
+          <aside ref={drawerRef} className="lp-sidebar lp-drawer-in fixed inset-y-0 left-0 flex w-[min(280px,84vw)] flex-col shadow-2xl">
             {renderSidebarBody(true)}
           </aside>
         </div>
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-[52px] items-center justify-between gap-3 border-b border-[var(--line)] bg-[var(--sheet)] px-4 md:px-5">
+        <header
+          aria-label={title}
+          className="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--canvas)]/95 px-4 backdrop-blur-sm md:px-6 lg:px-8"
+        >
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
@@ -425,7 +491,8 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
               onClick={toggleCollapse}
               aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
               aria-expanded={!collapsed}
-              className="hidden h-9 w-9 items-center justify-center rounded-md text-[var(--ink)] hover:bg-[var(--hover)] md:inline-flex"
+              title="Toggle sidebar (Ctrl+B)"
+              className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--ink-2)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--ink)] md:inline-flex"
             >
               <FiSidebar className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -436,34 +503,73 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
               onClick={() => setDrawerOpen(true)}
               aria-label="Open navigation menu"
               aria-expanded={drawerOpen}
-              className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-[var(--ink)] hover:bg-[var(--hover)] md:hidden"
+              className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2 text-[13px] font-medium text-[var(--ink)] hover:bg-[var(--hover)] md:hidden"
             >
               <FiSidebar className="h-4 w-4" aria-hidden="true" />
-              <span>Menu</span>
+              <span className="hidden sm:inline">Menu</span>
             </button>
-            <span className="h-[18px] w-px bg-[var(--line)]" aria-hidden="true" />
-            <span className="truncate text-[13.5px] font-semibold text-[var(--ink)]">{title}</span>
+            <span className="h-4 w-px shrink-0 bg-[var(--line)]" aria-hidden="true" />
+
+            {showBreadcrumbs && breadcrumbs ? (
+              <nav aria-label="Breadcrumb" className="min-w-0">
+                <ol className="flex min-w-0 items-center gap-1 text-[13px]">
+                  {breadcrumbs.map((crumb, idx) => {
+                    const isLast = idx === breadcrumbs.length - 1;
+                    return (
+                      <li key={`${crumb.label}-${idx}`} className="flex min-w-0 items-center gap-1">
+                        {idx > 0 && (
+                          <FiChevronRight
+                            className="hidden h-3.5 w-3.5 shrink-0 text-[var(--ink-3)] sm:block"
+                            aria-hidden="true"
+                          />
+                        )}
+                        {crumb.href && !isLast ? (
+                          <Link
+                            href={crumb.href}
+                            className="hidden truncate text-[var(--ink-2)] transition-colors hover:text-[var(--ink)] sm:inline"
+                          >
+                            {crumb.label}
+                          </Link>
+                        ) : (
+                          <span
+                            aria-current={isLast ? 'page' : undefined}
+                            className="truncate font-semibold text-[var(--ink)]"
+                          >
+                            {crumb.label}
+                          </span>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+              </nav>
+            ) : (
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-2)]">
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: envDot }}
+                  aria-hidden="true"
+                />
+                <span className="hidden truncate sm:inline">{envLabel}</span>
+                <span className="truncate sm:hidden">{executorMode === 'disabled' ? 'Held' : 'Dev'}</span>
+              </span>
+            )}
           </div>
-          <span className="shrink-0 rounded border border-[var(--line)] bg-[var(--well)] px-2 py-1 text-[12px] font-medium text-[var(--ink-2)]">
-            {sessionMode === 'core-v3'
-              ? executorMode === 'dokploy'
-                ? 'Dokploy · Core v3'
-                : executorMode === 'disabled'
-                  ? 'Dispatch hold · Core v3'
-                  : 'Fixture · Core v3'
-              : executorMode === 'dokploy'
-                ? 'Dokploy · Nonprod'
-                : executorMode === 'disabled'
-                  ? 'Dispatch hold · Nonprod'
-                  : 'Nonprod · Fixture'}
-          </span>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <ThemeControl />
+          </div>
         </header>
 
-        <main id="main" tabIndex={-1} className="mx-auto w-full max-w-[1120px] flex-1 px-4 pt-7 pb-14 md:px-5">
+        <main
+          id="main"
+          tabIndex={-1}
+          className="mx-auto w-full max-w-[1160px] flex-1 px-4 py-6 focus:outline-none sm:px-6 md:py-8 lg:px-10"
+        >
           {authError && !menuOpen && !drawerMenuOpen && (
             <div
               role="alert"
-              className="mb-4 rounded-md border border-[var(--danger-ink)]/30 bg-[var(--danger-bg)] px-3.5 py-2.5 text-[13px] text-[var(--danger-ink)]"
+              className="mb-4 rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3.5 py-2.5 text-[13px] text-[var(--danger-ink)]"
             >
               {authError}
             </div>
@@ -471,14 +577,14 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
           {children}
         </main>
 
-        <footer className="mx-auto flex w-full max-w-[1120px] flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-4 py-4 text-[12px] text-[var(--ink-3)] md:px-5">
-          <span>LSCS Launchpad · From idea to deployment</span>
+        <footer className="mx-auto flex w-full max-w-[1160px] flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-4 py-4 text-[12px] text-[var(--ink-3)] sm:px-6 lg:px-10">
+          <span>{COPY.footer.brand}</span>
           <span>
-            {executorMode === 'dokploy'
-              ? 'Better Auth PostgreSQL sessions · Dokploy executor active.'
-              : executorMode === 'disabled'
-                ? 'Better Auth PostgreSQL sessions · Automated dispatch disabled (security hold).'
-                : 'Better Auth PostgreSQL sessions — fixture executor active (zero live Dokploy calls).'}
+            {executorMode === 'disabled'
+              ? COPY.footer.hold
+              : executorMode === 'dokploy'
+                ? COPY.footer.dokploy
+                : COPY.footer.fixture}
           </span>
         </footer>
       </div>
