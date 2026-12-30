@@ -31,9 +31,18 @@ Defined in `apps/web/src/lib/motion.ts` and mirrored as CSS custom properties in
 6. **Recovery states stay calm:** On error, denied, cancelled, or session-expired views, pass `calm={true}` to suppress reactive ambient motion so users focus on actionable recovery.
 7. **Privacy:** Pointer coordinates are interpolated strictly in memory for local rendering and are never stored, logged, or transmitted.
 
-## Future Authenticated Surface Guidance
+## Three-Level Expression Hierarchy
 
-When extending motion to authenticated workflows, reuse `--dur-micro` / `--dur-std` and `--ease-prod`:
-- Service catalog search/filtering: subtle instant list updates with `opacity` transition only where content swaps cleanly.
-- Deployment request & review feedback: crisp pressed (`translateY(1px)`) and confirmation feedback without blocking controls or adding decorative spinners.
-- Release verification states: pair icon, text, and color changes with restrained state transitions rather than pulsing badges or looping motion.
+Launchpad keeps motion and visual expression proportional to user intent:
+
+1. **Level 1 — Authentication (`/sign-in`):** Expressive entry environment featuring the interactive ordered 4×4 Bayer canvas (`SignalHorizonCanvas`) with WCAG 2.2.2 Pause/Resume control and calm recovery fallbacks.
+2. **Level 2 — Authenticated Arrival (`/services`):** Restrained brand continuity via a pure static inline SVG horizon accent (`SignalHorizonAccent`, zero JavaScript animation, zero `requestAnimationFrame` loops) inside the shallow arrival header.
+3. **Level 3 — Operational Workflows (`/services/[id]`, `/deployments`, `/deployments/[id]`):** Calm, high-clarity surfaces driven by spacing, typography, hairline dividers, progressive disclosure (`<details>`), and an authoritative server-state lifecycle stepper (`LifecycleStepper`).
+
+## Authenticated Workspace Guidelines
+
+- **Surfaces & hierarchy:** Prefer hairline horizontal dividers and typographic contrast over nested card containers. Reserve elevated sheet surfaces for focal interactive forms (deployment request, workflow actions) and overlays (account menu, mobile drawer).
+- **Status communication:** Pair every semantic state (`StatusPill`, `LifecycleStepper`) with a distinct `Fi*` icon, clear text label, and verified WCAG AA contrast (`>= 4.5:1`) in both Light and Dark themes. Never communicate status with color alone, and never place `#E9B949` gold text directly on `#F5F3ED` Warm Ivory.
+- **Restrained motion:** Use GPU-composited entrances (`opacity`, `transform` `<= 12px`, `var(--dur-std)`) for popovers, drawers, and newly revealed reconciliation/readiness panels (`lp-animate-in`, `lp-drawer-in`). Authenticated routes run zero persistent `requestAnimationFrame` loops and respect `prefers-reduced-motion: reduce` (`0ms` duration).
+- **Copy & provenance:** Write human-centered operational copy free of backend implementation jargon. Surface real backend status derived from `/api/v1/services` and `/api/v1/intents`, and clearly distinguish synthetic/fixture modes and active security holds (`EXECUTOR_MODE=disabled`).
+- **Action emphasis:** Highlight only the single next permitted lifecycle action with `.lp-btn-primary` so completed (`verified_ready`), rejected, or held states stay visually calm.
